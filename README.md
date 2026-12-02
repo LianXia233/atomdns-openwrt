@@ -7,7 +7,7 @@
 [![Build](https://github.com/LianXia233/atomdns-openwrt/actions/workflows/build.yml/badge.svg)](https://github.com/LianXia233/atomdns-openwrt/actions/workflows/build.yml)
 [![Release](https://img.shields.io/github/v/release/LianXia233/atomdns-openwrt?style=flat-square&color=2f81f7&label=release)](https://github.com/LianXia233/atomdns-openwrt/releases)
 [![License](https://img.shields.io/badge/license-GPL--3.0-3fb950?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-OpenWrt%2025.12%20%7C%20SNAPSHOT%20%7C%20amd64%2Farm64-8957e5?style=flat-square)](#)
+[![Platform](https://img.shields.io/badge/platform-OpenWrt%2025.12%20%7C%20SNAPSHOT%20%7C%20ImmortalWrt%2025.12%20%7C%20amd64%2Farm64-8957e5?style=flat-square)](#)
 [![Rust](https://img.shields.io/badge/rust-1.96%20official%20toolchain-orange?style=flat-square&logo=rust)](#)
 [![Upstream](https://img.shields.io/badge/upstream-atomdns%20v0.6.6-555?style=flat-square)](https://github.com/jasonxtt/atomdns)
 
@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | `x86_64` | x86/64 软路由、虚拟机、NAS | `x86_64-unknown-linux-musl` |
 | `aarch64_cortex-a53` | mediatek/filogic（Filogic 820/830）、qualcommax | `aarch64-unknown-linux-musl` |
-| `aarch64_generic` | rockchip/armv8、armsr/armv8、sunxi 等通用 arm64 | `aarch64-unknown-linux-musl` |
+| `aarch64_generic` | rockchip/armv8、armsr/armv8、bcm4908 等通用 arm64 | `aarch64-unknown-linux-musl` |
 
 > **发布版本 v1.0.0** 是打包版本号；内置程序由上游 AtomDNS **v0.6.6** 源码编译，
 > 使用 **rustup 官方工具链**（`x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
@@ -68,10 +68,12 @@ grep -m1 'DISTRIB_ARCH' /etc/openwrt_release
 
 发行线后缀只表示用哪套 SDK 打包，内容是同一份静态 musl 二进制：
 
-- `openwrt-25.12`：OpenWrt 25.12.x 正式版；
-- `openwrt-snapshot`：OpenWrt SNAPSHOT（25.12 之后的 main）；
-- `immortalwrt-25.12`：ImmortalWrt 25.12.x。ImmortalWrt 与 OpenWrt 的包架构名一致，
-  apk 格式同为 apk-tools 3，两个发行线的包可以互换安装。
+- `openwrt-25.12`：OpenWrt 25.12.x 正式版，CI 固定 `OPENWRT_RELEASE=25.12.6`；
+- `openwrt-snapshot`：OpenWrt SNAPSHOT（25.12 之后的 main，gcc 15 工具链）；
+- `immortalwrt-25.12`：ImmortalWrt 25.12.x，CI 固定 `IMMORTALWRT_RELEASE=25.12.2`。
+
+ImmortalWrt 与 OpenWrt 的包架构名一致、apk 格式同为 apk-tools 3，同 arch 的包可互换安装；
+实测 `aarch64_generic` 的 openwrt-25.12 与 immortalwrt-25.12 两个包字节完全相同。
 
 ### 2. 安装
 
@@ -209,7 +211,7 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
 
 ### CI（推荐）
 
-`.github/workflows/build.yml` 在 **tag `v*`** 或手动触发时运行，分三段：
+`.github/workflows/build.yml` 在 **tag `v*`** 或手动触发时运行，共四个 job：
 
 1. **prepare**：解析版本号，并按「平台 × SDK」生成打包矩阵
    （`x86_64` / `aarch64_cortex-a53` / `aarch64_generic` ×
@@ -218,11 +220,23 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
    `cargo-zigbuild`，按 tag 浅克隆并校验上游提交哈希），作为 artifact 复用，避免每个平台重复编译；
 3. **package**：每个矩阵项下载对应 SDK，`build-bundle.sh` 组装源包，
    用 `make ATOMDNS_ARCH=<arch> PKG_HASH=<源包 sha256> package/atomdns/compile` 打包，
-   校验 apk 的 `arch` 与 `version` 后上传；tag 构建时汇总所有 apk，
-   自动 `gh release create`（附 `.apk` 与总 `SHA256SUMS`）。
+   校验 apk 的 `arch` 与 `version` 后上传；
+4. **release**：tag 构建或 `publish=true` 时汇总全部 apk，重算总 `SHA256SUMS`，
+   `gh release create` / 已存在则 `gh release upload --clobber`，并把
+   `docs/release-<tag>.md` 同步为 Release 说明。
 
 所有 SDK 均按目录实时解析文件名（`openwrt-sdk-*` / `immortalwrt-sdk-*`），
 发行版小版本升级只需改 `OPENWRT_RELEASE` / `IMMORTALWRT_RELEASE` 两个变量。
+
+#### 维护：加平台 / 加发行线
+
+矩阵定义在 `prepare` 步骤的内联 Python 里，不需要改别处：
+
+- **加一个包架构**：在 `platforms` 列表追加一行
+  `dict(arch=..., board=..., subtarget=..., binary="amd64"|"arm64", rust=...)`，
+  `arch` 必须等于该 SDK 的 `packages/index.json` 里的 `architecture`；
+- **加一条发行线**：在 `sources` 列表追加一项 `dict(source=..., sdk_base=...)`；
+- 新架构若需要新的 CPU 架构二进制，再到 `binary` job 的 matrix 补一项 Rust target。
 
 ### 本地
 
@@ -231,9 +245,10 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
 rustup target add x86_64-unknown-linux-musl     # 或 aarch64-unknown-linux-musl
 pip install ziglang cargo-zigbuild
 
-# 1) 编译静态二进制（上游源码 v0.6.6；ATOMDNS_BUILD_VERSION 决定程序版本号）
-curl -LO https://github.com/jasonxtt/atomdns/archive/refs/tags/v0.6.6.tar.gz
-tar -xzf v0.6.6.tar.gz && cd atomdns-0.6.6
+# 1) 编译静态二进制（浅克隆上游 tag 并核对提交；ATOMDNS_BUILD_VERSION 决定程序版本号）
+git clone --depth 1 --branch v0.6.6 https://github.com/jasonxtt/atomdns.git
+cd atomdns
+test "$(git rev-parse HEAD)" = b99b082ddfb208fb41b35a7edd420c4f02437078
 ATOMDNS_BUILD_VERSION=v1.0.0 cargo zigbuild --locked \
   -p atomdns-native-host --release --target x86_64-unknown-linux-musl
 tar -C rust/target/x86_64-unknown-linux-musl/release \
@@ -267,6 +282,9 @@ make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 命名规则：`<arch>` ∈ `x86_64` / `aarch64_cortex-a53` / `aarch64_generic`，
 `<发行线>` ∈ `openwrt-25.12` / `openwrt-snapshot` / `immortalwrt-25.12`。
 
+Release 只保留 r3 多架构资产（旧的单架构 `r1` 已移除）；每个 apk 的 `arch` 与 `version`
+均由 CI 用 `apk adbdump` 断言后才上传。
+
 版本策略：`vX.Y.Z` 为打包发布版本；内置 AtomDNS 程序版本由
 `ATOMDNS_BUILD_VERSION` 注入，WebUI 清单同步为该版本。上游源码固定为 `v0.6.6`。
 
@@ -277,10 +295,12 @@ make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 3. **端口 5335**：5353 通常被 avahi/mDNS 占用；改端口请用 LuCI 高级设置。
 4. `/etc/atomdns/` 在 apk 保护路径内，升级时新默认值会落成 `*.apk-new`，旧配置保留。
 5. 在线自更新只支持 x86_64；x86_64 以外的设备升级统一走 apk。
-6. SDK 按目录实时解析文件名；仅打了 25.12.x / SNAPSHOT / ImmortalWrt 25.12 三条发行线。
+6. SDK 按目录实时解析文件名；仅打 OpenWrt 25.12.6、OpenWrt SNAPSHOT、ImmortalWrt 25.12.2 三条发行线。
+7. 只提供 `x86_64` / `aarch64_cortex-a53` / `aarch64_generic` 三个包架构；
+   Raspberry Pi 4/5 等 `aarch64_cortex-a72` / `aarch64_cortex-a76` 平台暂未覆盖。
 
 ## 📄 许可与上游
 
 本仓库的打包脚本、procd 脚本、DNS 接管脚本与 LuCI 视图均为 **GPL-3.0**（见 [LICENSE](LICENSE)）。
 AtomDNS 本体版权归 [jasonxtt/atomdns](https://github.com/jasonxtt/atomdns)（GPL-3.0）；
-本仓库不直接分发上游源码，CI 在构建时按固定 tag 与 sha256 拉取。
+本仓库不直接分发上游源码，CI 在构建时按固定 tag 浅克隆，并校验提交哈希 `b99b082`。
