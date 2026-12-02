@@ -312,6 +312,9 @@ jobs:
           [ -f "$NOTES" ] || NOTES="docs/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
+            if [ -f "$NOTES" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES"
+            fi
           elif [ -f "$NOTES" ]; then
             gh release create "$TAG" dist/*.apk dist/SHA256SUMS \
               --title "AtomDNS for OpenWrt ${TAG}" \
