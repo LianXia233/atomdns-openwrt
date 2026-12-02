@@ -117,7 +117,7 @@ jobs:
             rust: aarch64-unknown-linux-musl
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # --- Rust: official toolchain (rustup), never OpenWrt's rust package ---
       - name: Install Rust toolchain (rustup)
@@ -177,7 +177,7 @@ jobs:
           sha256sum "$GITHUB_WORKSPACE/out/atomdns-linux-${{ matrix.binary }}.tar.gz"
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: atomdns-bin-${{ matrix.binary }}
           path: out/atomdns-linux-${{ matrix.binary }}.tar.gz
@@ -195,10 +195,10 @@ jobs:
       SDK_BASE: ${{ matrix.sdk_base }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Fetch the prebuilt binary
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: atomdns-bin-*
           path: out
@@ -272,7 +272,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload apk artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: atomdns-apk-${{ matrix.arch }}-${{ matrix.source }}
           path: |
@@ -287,10 +287,10 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Collect apks
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: atomdns-apk-*
           path: dist
