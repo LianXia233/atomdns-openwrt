@@ -25,9 +25,10 @@ permissions:
   contents: write
 
 env:
-  # 上游 AtomDNS 源码与配套配置（构建时按固定 tag + sha256 拉取）
+  # 上游 AtomDNS 源码与配套配置：源码按 tag 浅克隆，并校验提交哈希
+  # （GitHub 自动生成的 tag tarball 字节会变化，不能拿它当稳定校验值）
   UPSTREAM_TAG: v0.6.6
-  UPSTREAM_SHA256: 6240d7ad1e7668eac99264862ed499e009c99e50a3951088564ea4fc5b3b0dbc
+  UPSTREAM_COMMIT: b99b082ddfb208fb41b35a7edd420c4f02437078
   CONFIG_ZIP_SHA256: 88a6332d83ebbe81d01ffcbd622b4afc3901689913a4dca327665ab1e0b0f84b
   RUST_TOOLCHAIN: '1.96.0'
   ZIGLANG_VERSION: '0.17.1'
@@ -152,12 +153,14 @@ jobs:
         run: |
           set -euo pipefail
           . "$HOME/.cargo/env"
-          curl -fsSL -o /tmp/atomdns-src.tar.gz \
-            "https://github.com/jasonxtt/atomdns/archive/refs/tags/${UPSTREAM_TAG}.tar.gz"
-          echo "${UPSTREAM_SHA256}  /tmp/atomdns-src.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/atomdns-src.tar.gz -C /tmp
-          SRC="/tmp/atomdns-${UPSTREAM_TAG#v}"
-          cd "$SRC"
+          git clone --depth 1 --branch "${UPSTREAM_TAG}" \
+            https://github.com/jasonxtt/atomdns.git /tmp/atomdns-src
+          cd /tmp/atomdns-src
+          ACTUAL=$(git rev-parse HEAD)
+          if [ "$ACTUAL" != "${UPSTREAM_COMMIT}" ]; then
+            echo "::error::upstream ${UPSTREAM_TAG} moved: $ACTUAL != ${UPSTREAM_COMMIT}"
+            exit 1
+          fi
           cargo zigbuild --locked --manifest-path rust/Cargo.toml \
             -p atomdns-native-host --release --target "${{ matrix.rust }}"
           BIN="rust/target/${{ matrix.rust }}/release/atomdns"

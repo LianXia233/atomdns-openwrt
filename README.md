@@ -215,7 +215,7 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
    （`x86_64` / `aarch64_cortex-a53` / `aarch64_generic` ×
    `openwrt-25.12` / `openwrt-snapshot` / `immortalwrt-25.12`，共 9 个包）；
 2. **binary**：amd64 与 arm64 各编一次静态 musl 二进制（rustup `1.96.0` +
-   `cargo-zigbuild`，校验上游 tarball sha256），作为 artifact 复用，避免每个平台重复编译；
+   `cargo-zigbuild`，按 tag 浅克隆并校验上游提交哈希），作为 artifact 复用，避免每个平台重复编译；
 3. **package**：每个矩阵项下载对应 SDK，`build-bundle.sh` 组装源包，
    用 `make ATOMDNS_ARCH=<arch> PKG_HASH=<源包 sha256> package/atomdns/compile` 打包，
    校验 apk 的 `arch` 与 `version` 后上传；tag 构建时汇总所有 apk，
