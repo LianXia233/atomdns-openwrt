@@ -1,13 +1,13 @@
 #!/bin/sh
 # 组装 OpenWrt 包的源包（二进制 + 默认配置 + procd 脚本），供 OpenWrt SDK 打包。
 #
-#   ./build-bundle.sh <atomdns-linux-arm64.tar.gz> <config_rust.zip> [输出目录]
+#   ARCH=x86_64 ./build-bundle.sh <atomdns-linux-amd64.tar.gz> <config_rust.zip> [输出目录]
 #
-# 产出自带架构后缀的 atomdns-openwrt-<version>-aarch64.tar.gz，并打印 sha256，
-# 把该值填进 Makefile 的 PKG_HASH，再把文件拷到 SDK 的 dl/ 即可离线编译。
+# 产出自带架构后缀的 atomdns-openwrt-<version>-<arch>.tar.gz（ARCH 缺省 aarch64），
+# 并打印 sha256：把该值当作 PKG_HASH 传给 SDK 的 make，再把文件拷到 SDK 的 dl/ 即可离线编译。
 set -eu
 
-BIN_TAR=${1:?需要 atomdns-linux-arm64.tar.gz}
+BIN_TAR=${1:?需要预编译的 atomdns 二进制 tar.gz（amd64 或 arm64）}
 CONF_ZIP=${2:?需要 config_rust.zip}
 OUT_DIR=${3:-dist}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -17,7 +17,13 @@ case "$VERSION" in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "VERSION 必须是 x.y.z（当前 '$VERSION'）" >&2; exit 1 ;;
 esac
-NAME="atomdns-openwrt-${VERSION}-aarch64"
+# 目标包架构名，必须与 SDK 的 apk arch 一致：x86_64 / aarch64_cortex-a53 /
+# aarch64_generic / aarch64_cortex-a72 / aarch64_cortex-a76 ...
+ARCH=${ARCH:-aarch64}
+case "$ARCH" in
+	''|*[!A-Za-z0-9_+-]*) echo "ARCH 非法（当前 '$ARCH'）" >&2; exit 1 ;;
+esac
+NAME="atomdns-openwrt-${VERSION}-${ARCH}"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

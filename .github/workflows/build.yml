@@ -1,4 +1,10 @@
-name: Build OpenWrt APK
+name: Build OpenWrt APK (amd64 / arm64)
+
+# 只产出 apk（apk-tools 3.x），面向 OpenWrt / ImmortalWrt 25.X 与 SNAPSHOT；
+# 不产出 opkg/ipk（24.10 及更早），也不打 mips / armv7 等 32 位架构。
+#
+# 流程：先按 CPU 架构编出静态 musl 二进制（amd64 / arm64 各一次），
+# 再用各平台 SDK 打包 —— 同一份 arm64 二进制在不同 SDK 下打出不同 arch 的 apk。
 
 on:
   push:
@@ -19,25 +25,27 @@ permissions:
   contents: write
 
 env:
+  # 上游 AtomDNS 源码与配套配置（构建时按固定 tag + sha256 拉取）
   UPSTREAM_TAG: v0.6.6
   UPSTREAM_SHA256: 6240d7ad1e7668eac99264862ed499e009c99e50a3951088564ea4fc5b3b0dbc
   CONFIG_ZIP_SHA256: 88a6332d83ebbe81d01ffcbd622b4afc3901689913a4dca327665ab1e0b0f84b
   RUST_TOOLCHAIN: '1.96.0'
-  RUST_TARGET: aarch64-unknown-linux-musl
   ZIGLANG_VERSION: '0.17.1'
   CARGO_ZIGBUILD_VERSION: '0.24.1'
-  SDK_DIR: https://downloads.openwrt.org/snapshots/targets/mediatek/filogic
-  SDK_FILE: openwrt-sdk-mediatek-filogic_gcc-15.3.0_musl.Linux-x86_64.tar.zst
-  PACKAGE_ARCH: aarch64_cortex-a53
+  # 发行线：OpenWrt 25.12 最新正式版 + SNAPSHOT，以及 ImmortalWrt 25.12。
+  # 三者都是 apk，同一平台的包架构名一致。
+  OPENWRT_RELEASE: '25.12.6'
+  IMMORTALWRT_RELEASE: '25.12.2'
 
 jobs:
-  build:
-    name: Build aarch64_cortex-a53 apk
+  prepare:
+    name: Prepare matrix
     runs-on: ubuntu-22.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      tag: ${{ steps.version.outputs.tag }}
+      number: ${{ steps.version.outputs.number }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
       - name: Resolve version
         id: version
         shell: bash
@@ -55,6 +63,61 @@ jobs:
           echo "tag=$V" >> "$GITHUB_OUTPUT"
           echo "number=${V#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Build platform x SDK matrix
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > /tmp/matrix.json
+          import json, os
+
+          # 要覆盖的 amd64 / arm64 平台；arch 必须与 SDK 的 apk arch 一致。
+          # 只出这三个包架构：x86_64 / aarch64_cortex-a53 / aarch64_generic。
+          platforms = [
+              dict(arch="x86_64", board="x86", subtarget="64",
+                   binary="amd64", rust="x86_64-unknown-linux-musl"),
+              dict(arch="aarch64_cortex-a53", board="mediatek", subtarget="filogic",
+                   binary="arm64", rust="aarch64-unknown-linux-musl"),
+              dict(arch="aarch64_generic", board="rockchip", subtarget="armv8",
+                   binary="arm64", rust="aarch64-unknown-linux-musl"),
+          ]
+          sources = [
+              dict(source="openwrt-25.12",
+                   sdk_base="https://downloads.openwrt.org/releases/"
+                             + os.environ["OPENWRT_RELEASE"] + "/targets"),
+              dict(source="openwrt-snapshot",
+                   sdk_base="https://downloads.openwrt.org/snapshots/targets"),
+              dict(source="immortalwrt-25.12",
+                   sdk_base="https://downloads.immortalwrt.org/releases/"
+                             + os.environ["IMMORTALWRT_RELEASE"] + "/targets"),
+          ]
+          rows = [{**p, **s} for p in platforms for s in sources]
+          print(json.dumps({"include": rows}, ensure_ascii=False))
+          PY
+          {
+            echo "matrix<<JSON"
+            cat /tmp/matrix.json
+            echo
+            echo "JSON"
+          } >> "$GITHUB_OUTPUT"
+          python3 -c 'import json; d=json.load(open("/tmp/matrix.json")); print(len(d["include"]), "package combos")'
+
+  binary:
+    name: Build ${{ matrix.binary }} static binary
+    needs: prepare
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - binary: amd64
+            rust: x86_64-unknown-linux-musl
+          - binary: arm64
+            rust: aarch64-unknown-linux-musl
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
       # --- Rust: official toolchain (rustup), never OpenWrt's rust package ---
       - name: Install Rust toolchain (rustup)
         shell: bash
@@ -63,7 +126,7 @@ jobs:
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
           . "$HOME/.cargo/env"
-          rustup target add "${RUST_TARGET}" --toolchain "${RUST_TOOLCHAIN}"
+          rustup target add "${{ matrix.rust }}" --toolchain "${RUST_TOOLCHAIN}"
           rustc --version
           cargo --version
 
@@ -82,10 +145,10 @@ jobs:
           "$HOME/.local/bin/zig" version
           "$HOME/.local/bin/cargo-zigbuild" --version
 
-      - name: Build AtomDNS binary for aarch64 musl
+      - name: Build AtomDNS for ${{ matrix.rust }}
         shell: bash
         env:
-          ATOMDNS_BUILD_VERSION: ${{ steps.version.outputs.tag }}
+          ATOMDNS_BUILD_VERSION: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           . "$HOME/.cargo/env"
@@ -96,8 +159,9 @@ jobs:
           SRC="/tmp/atomdns-${UPSTREAM_TAG#v}"
           cd "$SRC"
           cargo zigbuild --locked --manifest-path rust/Cargo.toml \
-            -p atomdns-native-host --release --target "${RUST_TARGET}"
-          BIN="rust/target/${RUST_TARGET}/release/atomdns"
+            -p atomdns-native-host --release --target "${{ matrix.rust }}"
+          BIN="rust/target/${{ matrix.rust }}/release/atomdns"
+          test -f "$BIN"
           file "$BIN"
           if file "$BIN" | grep -q 'dynamically linked'; then
             echo "::error::the built binary is not statically linked"
@@ -106,100 +170,154 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp "$BIN" "$GITHUB_WORKSPACE/out/atomdns"
           tar -C "$GITHUB_WORKSPACE/out" --owner=0 --group=0 --numeric-owner \
-            -czf "$GITHUB_WORKSPACE/out/atomdns-linux-arm64.tar.gz" atomdns
+            -czf "$GITHUB_WORKSPACE/out/atomdns-linux-${{ matrix.binary }}.tar.gz" atomdns
+          sha256sum "$GITHUB_WORKSPACE/out/atomdns-linux-${{ matrix.binary }}.tar.gz"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: atomdns-bin-${{ matrix.binary }}
+          path: out/atomdns-linux-${{ matrix.binary }}.tar.gz
+          if-no-files-found: error
+
+  package:
+    name: ${{ matrix.source }} · ${{ matrix.arch }}
+    needs: [prepare, binary]
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    env:
+      ARCH: ${{ matrix.arch }}
+      SDK_BASE: ${{ matrix.sdk_base }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Fetch the prebuilt binary
+        uses: actions/download-artifact@v6
+        with:
+          pattern: atomdns-bin-*
+          path: out
+          merge-multiple: true
 
       - name: Assemble package source bundle
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.number }}
+          VERSION: ${{ needs.prepare.outputs.number }}
         run: |
           set -euo pipefail
+          ls -l out
           curl -fsSL -o /tmp/config_rust.zip \
             "https://github.com/jasonxtt/atomdns/releases/download/${UPSTREAM_TAG}/config_rust.zip"
           echo "${CONFIG_ZIP_SHA256}  /tmp/config_rust.zip" | sha256sum -c -
-          ./build-bundle.sh out/atomdns-linux-arm64.tar.gz /tmp/config_rust.zip dist
-          HASH=$(sha256sum dist/atomdns-openwrt-*-aarch64.tar.gz | cut -d' ' -f1)
-          sed -i "s|^PKG_VERSION:=.*|PKG_VERSION:=${{ steps.version.outputs.number }}|" Makefile
-          sed -i "s|^PKG_HASH:=.*|PKG_HASH:=${HASH}|" Makefile
+          ./build-bundle.sh "out/atomdns-linux-${{ matrix.binary }}.tar.gz" /tmp/config_rust.zip dist
+          HASH=$(sha256sum "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -d' ' -f1)
+          echo "BUNDLE_HASH=$HASH" >> "$GITHUB_ENV"
 
-      # --- OpenWrt SDK: packaging only (no Rust inside OpenWrt) ---
-      - name: Download the OpenWrt apk SDK
+      # --- OpenWrt / ImmortalWrt SDK: packaging only (no Rust inside OpenWrt) ---
+      - name: Download the ${{ matrix.source }} SDK
         shell: bash
         run: |
           set -euo pipefail
-          URL="${SDK_DIR}/${SDK_FILE}"
-          if ! curl -fsSL -o /tmp/sdk.tar.zst "$URL"; then
-            echo "pinned SDK not found, resolving the current snapshot SDK"
-            FILE=$(curl -fsSL "${SDK_DIR}/" \
-              | grep -oE 'openwrt-sdk-mediatek-filogic[^"<]+\.tar\.zst' | head -n1)
-            [ -n "$FILE" ] || { echo "::error::no SDK in ${SDK_DIR}"; exit 1; }
-            URL="${SDK_DIR}/${FILE}"
-            curl -fsSL -o /tmp/sdk.tar.zst "$URL"
-          fi
-          echo "SDK: $URL"
+          DIR="${SDK_BASE}/${{ matrix.board }}/${{ matrix.subtarget }}"
+          FILE=$(curl -fsSL "$DIR/" \
+            | grep -oE '[a-z0-9._-]*sdk-[^"<>]+\.tar\.zst' | head -n1 || true)
+          [ -n "$FILE" ] || { echo "::error::no SDK in $DIR"; exit 1; }
+          echo "SDK: $DIR/$FILE"
+          curl -fsSL -o /tmp/sdk.tar.zst "$DIR/$FILE"
           mkdir -p /tmp/sdk
           tar --zstd -xf /tmp/sdk.tar.zst -C /tmp/sdk --strip-components=1
           test -x /tmp/sdk/scripts/feeds
+          grep -E '^CONFIG_TARGET_(ARCH|BOARD|SUBTARGET)' /tmp/sdk/.config | head -5 || true
 
-      - name: Build apk with the OpenWrt SDK
+      - name: Build apk with the SDK
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.number }}
+          VERSION: ${{ needs.prepare.outputs.number }}
         run: |
           set -euo pipefail
           cd /tmp/sdk
-          cp "$GITHUB_WORKSPACE"/dist/atomdns-openwrt-*-aarch64.tar.gz dl/
+          cp "$GITHUB_WORKSPACE/dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" dl/
           mkdir -p package/atomdns
           cp "$GITHUB_WORKSPACE/Makefile" package/atomdns/Makefile
           make defconfig >/dev/null
-          make package/atomdns/compile V=s -j"$(nproc)"
-          APK=$(find bin/packages -name 'atomdns-*.apk' | head -n1)
-          [ -n "$APK" ] || { echo "::error::no apk produced"; exit 1; }
-          cp "$APK" "$GITHUB_WORKSPACE/dist/"
-          echo "APK=$APK"
+          # 命令行覆盖架构后缀和该架构源包的 sha256；Makefile 里的默认值只服务本地 aarch64 构建。
+          make ATOMDNS_ARCH="${ARCH}" PKG_HASH="${BUNDLE_HASH}" \
+            package/atomdns/compile V=s -j"$(nproc)"
+          APK=$(find bin/packages -path "*/${ARCH}/*" -name 'atomdns-*.apk' | head -n1)
+          [ -n "$APK" ] || { echo "::error::no apk produced for ${ARCH}"; exit 1; }
+          echo "APK: $APK"
+          # 元数据里的 arch / 版本号必须与本次目标一致
           staging_dir/host/bin/apk adbdump "$APK" > /tmp/adbdump.txt
-          grep -E '^\s+(name|version|arch):' /tmp/adbdump.txt | head -5
-          grep -q "arch: ${PACKAGE_ARCH}" /tmp/adbdump.txt
-          grep -Eq "version: ${VERSION}-r[0-9]+" /tmp/adbdump.txt
+          grep -E '^\s+(name|version|arch):' /tmp/adbdump.txt | head -5 || true
+          grep -q "arch: ${ARCH}" /tmp/adbdump.txt \
+            || { echo "::error::apk arch mismatch, expected ${ARCH}"; exit 1; }
+          grep -Eq "version: ${VERSION}-r[0-9]+" /tmp/adbdump.txt \
+            || { echo "::error::apk version mismatch, expected ${VERSION}-rN"; exit 1; }
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          NAME=$(basename "$APK" .apk)
+          cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}-${{ matrix.source }}.apk"
 
       - name: Write checksums
         shell: bash
         run: |
           set -euo pipefail
           cd dist
-          sha256sum atomdns-*.apk > SHA256SUMS
+          ls -l
+          sha256sum *.apk > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Upload build artifact
+      - name: Upload apk artifact
         uses: actions/upload-artifact@v6
         with:
-          name: atomdns-apk-${{ steps.version.outputs.tag }}
+          name: atomdns-apk-${{ matrix.arch }}-${{ matrix.source }}
           path: |
-            dist/atomdns-*.apk
+            dist/*.apk
             dist/SHA256SUMS
           if-no-files-found: error
 
+  release:
+    name: Publish release
+    needs: [prepare, package]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Collect apks
+        uses: actions/download-artifact@v6
+        with:
+          pattern: atomdns-apk-*
+          path: dist
+          merge-multiple: true
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
+          cd dist
+          # 每个 job 都带自己的 SHA256SUMS，合并后重算一份总的
+          find . -maxdepth 1 -name 'SHA256SUMS' -delete
+          sha256sum *.apk | sort -k2 | tee SHA256SUMS
+          TAG="${{ needs.prepare.outputs.tag }}"
+          cd "$GITHUB_WORKSPACE"
           NOTES="docs/release-${TAG}.md"
           [ -f "$NOTES" ] || NOTES="docs/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/atomdns-*.apk dist/SHA256SUMS --clobber
-          elif git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-            gh release create "$TAG" dist/atomdns-*.apk dist/SHA256SUMS \
+            gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
+          elif [ -f "$NOTES" ]; then
+            gh release create "$TAG" dist/*.apk dist/SHA256SUMS \
               --title "AtomDNS for OpenWrt ${TAG}" \
               --notes-file "$NOTES" \
-              --verify-tag
+              --target "${GITHUB_SHA}"
           else
-            gh release create "$TAG" dist/atomdns-*.apk dist/SHA256SUMS \
+            gh release create "$TAG" dist/*.apk dist/SHA256SUMS \
               --title "AtomDNS for OpenWrt ${TAG}" \
-              --notes-file "$NOTES" \
+              --generate-notes \
               --target "${GITHUB_SHA}"
           fi
           gh release view "$TAG" --json url,assets \

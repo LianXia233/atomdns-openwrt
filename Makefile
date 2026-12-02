@@ -19,12 +19,18 @@ PKG_RELEASE:=3
 PKG_LICENSE:=GPL-3.0-only
 PKG_MAINTAINER:=jasonxtt <https://github.com/jasonxtt/atomdns>
 
-# 预编译包：由 build-bundle.sh 生成。CI 会在打包前把真实 sha256 写进 PKG_HASH；
+# 目标包架构后缀，也是 apk 的 arch（x86_64 / aarch64_cortex-a53 / aarch64_generic /
+# aarch64_cortex-a72 / aarch64_cortex-a76）。CI 用
+#   make ATOMDNS_ARCH=<arch> PKG_HASH=<该源包的 sha256> package/atomdns/compile
+# 覆盖；本地默认 aarch64。
+ATOMDNS_ARCH?=aarch64
+
+# 预编译包：由 build-bundle.sh 生成。CI 会在打包时把真实 sha256 通过 PKG_HASH 传入；
 # 本地构建也要先跑 build-bundle.sh 并同步这个值。
-PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-aarch64.tar.gz
+PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH).tar.gz
 PKG_SOURCE_URL:=https://github.com/LianXia233/atomdns-openwrt/releases/download/v$(PKG_VERSION)
 PKG_HASH:=0000000000000000000000000000000000000000000000000000000000000000
-PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-aarch64
+PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
 
 include $(INCLUDE_DIR)/package.mk
 

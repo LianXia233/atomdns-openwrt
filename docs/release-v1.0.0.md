@@ -4,22 +4,34 @@
 
 ## 资产
 
-- `atomdns-1.0.0-r1.apk` — 单包（程序 + 默认配置 + procd 服务 + LuCI 页面 + 接管脚本）
-- `SHA256SUMS` — 校验和
+按「包架构 × 发行线」共 9 个 apk，文件名 `atomdns-1.0.0-r3-<arch>-<distro>.apk`：
+
+| `<arch>` | 适用平台 |
+| --- | --- |
+| `x86_64` | x86/64 软路由、虚拟机、NAS |
+| `aarch64_cortex-a53` | mediatek/filogic、qualcommax 等 |
+| `aarch64_generic` | rockchip/armv8、armsr/armv8 等通用 arm64 |
+
+`<distro>` 为 `openwrt-25.12`、`openwrt-snapshot`、`immortalwrt-25.12`，
+只表示用哪套 SDK 打包，内容是同一份静态 musl 二进制；同 arch 的包可跨发行线安装。
+
+- 每个 apk 均为单包（程序 + 默认配置 + procd 服务 + LuCI 页面 + 接管脚本）
+- `SHA256SUMS` — 全部 apk 的校验和
 
 ## 构成
 
 - 程序：上游 [AtomDNS](https://github.com/jasonxtt/atomdns) **v0.6.6** 源码
-- 工具链：**rustup 官方 Rust 1.96.0** + `aarch64-unknown-linux-musl` + `cargo-zigbuild`（静态 musl）
-- 打包：OpenWrt apk SDK（mediatek/filogic，`aarch64_cortex-a53`，apk-tools 3.x），**不编译 Rust**
+- 工具链：**rustup 官方 Rust 1.96.0** + `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` + `cargo-zigbuild`（静态 musl）
+- 打包：OpenWrt / ImmortalWrt apk SDK（apk-tools 3.x，amd64 + arm64 共 3 个包架构），**不编译 Rust**
 - 版本号：程序与 WebUI 清单均注入 `v1.0.0`
 
 ## 安装
 
 ```sh
-scp atomdns-1.0.0-r1.apk root@<router>:/tmp/
+# 先查设备包架构：grep -m1 DISTRIB_ARCH /etc/openwrt_release
+scp atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12.apk root@<router>:/tmp/
 ssh root@<router>
-apk add --allow-untrusted /tmp/atomdns-1.0.0-r1.apk
+apk add --allow-untrusted /tmp/atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12.apk
 ```
 
 安装后：DNS 监听 `5335`（UDP/TCP），WebUI `http://<router>:9099/`，
