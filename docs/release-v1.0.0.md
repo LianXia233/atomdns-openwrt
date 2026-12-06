@@ -17,10 +17,12 @@
 
 - 每个 apk 均为单包（程序 + 默认配置 + procd 服务 + LuCI 页面 + 接管脚本）
 - `SHA256SUMS` — 全部 apk 的校验和
+- `atomdns-openwrt-1.0.0-<arch>.tar.gz` — 打包用源包（每架构一份，可直接放进 SDK 的 `dl/`）
+- `SOURCE_SHA256SUMS` — 全部源包的校验和，可作 `PKG_HASH` 传入
 
 ## 构成
 
-- 程序：上游 [AtomDNS](https://github.com/jasonxtt/atomdns) **v0.6.6** 源码
+- 程序：上游 [AtomDNS](https://github.com/jasonxtt/atomdns) **v0.7.1** 源码
 - 工具链：**rustup 官方 Rust 1.96.0** + `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` + `cargo-zigbuild`（静态 musl）
 - 打包：OpenWrt / ImmortalWrt apk SDK（apk-tools 3.x，amd64 + arm64 共 3 个包架构），**不编译 Rust**
 - 版本号：程序与 WebUI 清单均注入 `v1.0.0`
@@ -35,7 +37,7 @@ apk add --allow-untrusted /tmp/atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12
 ```
 
 安装后：DNS 监听 `5335`（UDP/TCP），WebUI `http://<router>:9099/`，
-LuCI 入口「服务 → AtomDNS」。
+LuCI 入口「服务 → AtomDNS 智能 DNS」，路径 `/cgi-bin/luci/admin/services/atomdns`。
 
 让 dnsmasq 转发（服务启动时也会自动接管）：
 

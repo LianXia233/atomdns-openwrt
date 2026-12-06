@@ -4,11 +4,16 @@
 # cargo-zigbuild）编出静态二进制，OpenWrt SDK 只负责把「二进制 + 默认配置 +
 # procd 脚本 + LuCI 页面」打成一个 apk。
 #
+# 源包（atomdns-openwrt-<version>-<arch>.tar.gz）有两种获取方式：
+#   1) 克隆本仓库后本地生成（推荐，见 README「本地构建」）：
+#        VERSION=1.0.0 ./build-bundle.sh atomdns-linux-arm64.tar.gz config_rust.zip dist
+#   2) 从本仓库 Release 下载已经构建好的同名源包（每个架构一个，附 SHA256SUMS）。
+#
 # 用法（详见 README.md）：
-#   VERSION=1.0.0 ./build-bundle.sh atomdns-linux-arm64.tar.gz config_rust.zip dist
 #   cp dist/atomdns-openwrt-1.0.0-aarch64.tar.gz <sdk>/dl/
 #   cp Makefile <sdk>/package/atomdns/Makefile
 #   cd <sdk> && make package/atomdns/compile V=s
+#   （PKG_HASH 默认 skip 跳过校验；发布构建请用命令行 PKG_HASH=<真实 sha256> 覆盖）
 
 include $(TOPDIR)/rules.mk
 
@@ -25,11 +30,12 @@ PKG_MAINTAINER:=jasonxtt <https://github.com/jasonxtt/atomdns>
 # 覆盖；本地默认 aarch64。
 ATOMDNS_ARCH?=aarch64
 
-# 预编译包：由 build-bundle.sh 生成。CI 会在打包时把真实 sha256 通过 PKG_HASH 传入；
-# 本地构建也要先跑 build-bundle.sh 并同步这个值。
+# 预编译包：由 build-bundle.sh 生成并随 Release 发布（每个架构一个）。
+# PKG_HASH 默认 skip：本地把源包拷进 dl/ 后无需改 Makefile 即可编译；
+# CI 与需要校验的场景请用命令行 PKG_HASH=<该源包 sha256> 覆盖真实值。
 PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH).tar.gz
 PKG_SOURCE_URL:=https://github.com/LianXia233/atomdns-openwrt/releases/download/v$(PKG_VERSION)
-PKG_HASH:=0000000000000000000000000000000000000000000000000000000000000000
+PKG_HASH:=skip
 PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
 
 include $(INCLUDE_DIR)/package.mk

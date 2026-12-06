@@ -1,6 +1,6 @@
 {
 	"luci-app-atomdns": {
-		"description": "Grant access to AtomDNS status, a jump to its WebUI, and service control",
+		"description": "允许查看 AtomDNS 状态、跳转其 WebUI 以及控制服务",
 		"read": {
 			"ubus": {
 				"service": [ "list" ]

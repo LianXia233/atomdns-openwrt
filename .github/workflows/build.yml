@@ -27,9 +27,9 @@ permissions:
 env:
   # 上游 AtomDNS 源码与配套配置：源码按 tag 浅克隆，并校验提交哈希
   # （GitHub 自动生成的 tag tarball 字节会变化，不能拿它当稳定校验值）
-  UPSTREAM_TAG: v0.6.6
-  UPSTREAM_COMMIT: b99b082ddfb208fb41b35a7edd420c4f02437078
-  CONFIG_ZIP_SHA256: 88a6332d83ebbe81d01ffcbd622b4afc3901689913a4dca327665ab1e0b0f84b
+  UPSTREAM_TAG: v0.7.1
+  UPSTREAM_COMMIT: e9558b64dd436695800b8502eff135f1be80004e
+  CONFIG_ZIP_SHA256: 4a610c1477571f11dd0136ac9738cdbcc33050d125a9ad20d0a2ac8adc9a4868
   RUST_TOOLCHAIN: '1.96.0'
   ZIGLANG_VERSION: '0.17.1'
   CARGO_ZIGBUILD_VERSION: '0.24.1'
@@ -217,6 +217,10 @@ jobs:
           ./build-bundle.sh "out/atomdns-linux-${{ matrix.binary }}.tar.gz" /tmp/config_rust.zip dist
           HASH=$(sha256sum "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -d' ' -f1)
           echo "BUNDLE_HASH=$HASH" >> "$GITHUB_ENV"
+          # 源包随 Release 发布：本地/他人可直接下载对应架构的 tar.gz 离线打包，
+          # 也可 sha256sum 后作为 PKG_HASH 传入，避免默认 0 值导致的校验失败。
+          echo "$HASH  atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" \
+            > "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz.sha256"
 
       # --- OpenWrt / ImmortalWrt SDK: packaging only (no Rust inside OpenWrt) ---
       - name: Download the ${{ matrix.source }} SDK
@@ -277,6 +281,8 @@ jobs:
           name: atomdns-apk-${{ matrix.arch }}-${{ matrix.source }}
           path: |
             dist/*.apk
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/SHA256SUMS
           if-no-files-found: error
 
@@ -303,25 +309,48 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # 每个 job 都带自己的 SHA256SUMS，合并后重算一份总的
+          # 每个 job 都带自己的 SHA256SUMS，合并后重算一份总的（apk）
           find . -maxdepth 1 -name 'SHA256SUMS' -delete
           sha256sum *.apk | sort -k2 | tee SHA256SUMS
+
+          # 源包按 arch 去重：同一 arch 的三个发行线是同一份 tar.gz。
+          # 只保留每个源包自身 sha256 与之一致的副本，删掉其余重复文件。
+          mkdir -p /tmp/srcpick
+          for meta in *.tar.gz.sha256; do
+            [ -f "$meta" ] || continue
+            expected=$(cut -d' ' -f1 "$meta")
+            name=$(cut -d' ' -f2 "$meta")
+            if [ "$(sha256sum "$name" | cut -d' ' -f1)" = "$expected" ]; then
+              cp -n "$name" /tmp/srcpick/ 2>/dev/null || true
+            fi
+          done
+          rm -f ./*.tar.gz ./*.tar.gz.sha256
+          cp /tmp/srcpick/*.tar.gz ./
+
+          # 源包单独一份校验和，供本地下载后作为 PKG_HASH 使用。
+          sha256sum ./*.tar.gz | sort -k2 | tee SOURCE_SHA256SUMS
+
           TAG="${{ needs.prepare.outputs.tag }}"
+          ASSETS=(dist/*.apk dist/SHA256SUMS)
+          shopt -s nullglob
+          SRC=(dist/*.tar.gz dist/SOURCE_SHA256SUMS)
+          shopt -u nullglob
+          ASSETS+=("${SRC[@]}")
           cd "$GITHUB_WORKSPACE"
           NOTES="docs/release-${TAG}.md"
           [ -f "$NOTES" ] || NOTES="docs/release-notes.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             if [ -f "$NOTES" ]; then
               gh release edit "$TAG" --notes-file "$NOTES"
             fi
           elif [ -f "$NOTES" ]; then
-            gh release create "$TAG" dist/*.apk dist/SHA256SUMS \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "AtomDNS for OpenWrt ${TAG}" \
               --notes-file "$NOTES" \
               --target "${GITHUB_SHA}"
           else
-            gh release create "$TAG" dist/*.apk dist/SHA256SUMS \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "AtomDNS for OpenWrt ${TAG}" \
               --generate-notes \
               --target "${GITHUB_SHA}"

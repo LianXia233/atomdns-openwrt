@@ -1,6 +1,6 @@
 {
 	"admin/services/atomdns": {
-		"title": "AtomDNS",
+		"title": "AtomDNS 智能 DNS",
 		"order": 60,
 		"action": {
 			"type": "view",

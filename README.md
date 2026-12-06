@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0-3fb950?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-OpenWrt%2025.12%20%7C%20SNAPSHOT%20%7C%20ImmortalWrt%2025.12%20%7C%20amd64%2Farm64-8957e5?style=flat-square)](#)
 [![Rust](https://img.shields.io/badge/rust-1.96%20official%20toolchain-orange?style=flat-square&logo=rust)](#)
-[![Upstream](https://img.shields.io/badge/upstream-atomdns%20v0.6.6-555?style=flat-square)](https://github.com/jasonxtt/atomdns)
+[![Upstream](https://img.shields.io/badge/upstream-atomdns%20v0.7.1-555?style=flat-square)](https://github.com/jasonxtt/atomdns)
 
 </div>
 
@@ -25,7 +25,7 @@
 | `aarch64_cortex-a53` | mediatek/filogic（Filogic 820/830）、qualcommax | `aarch64-unknown-linux-musl` |
 | `aarch64_generic` | rockchip/armv8、armsr/armv8、bcm4908 等通用 arm64 | `aarch64-unknown-linux-musl` |
 
-> **发布版本 v1.0.0** 是打包版本号；内置程序由上游 AtomDNS **v0.6.6** 源码编译，
+> **发布版本 v1.0.0** 是打包版本号；内置程序由上游 AtomDNS **v0.7.1** 源码编译，
 > 使用 **rustup 官方工具链**（`x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
 > + `cargo-zigbuild`）生成静态 musl 二进制；同一份 arm64 二进制按各 SDK 的包架构分别打 apk。
 > OpenWrt SDK 只负责打包，**不在 OpenWrt 里编译 Rust**。
@@ -89,7 +89,7 @@ apk add --allow-untrusted /tmp/atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12
 
 - DNS：`<router>:5335`（UDP/TCP）
 - WebUI：`http://<router>:9099/`
-- LuCI：**服务 → AtomDNS**
+- LuCI：**服务 → AtomDNS 智能 DNS**，路径 `http://<router>/cgi-bin/luci/admin/services/atomdns`
 - 配置目录：`/etc/atomdns/`
 
 ### 3. 让 dnsmasq 转发给 AtomDNS
@@ -146,7 +146,9 @@ LAN 客户端 ──:53──▶ dnsmasq（本地 DHCP 名字）
 
 ## 🖥 LuCI 页面
 
-**服务 → AtomDNS**（纯 JS 视图 + rpcd ACL，不使用 Lua）：
+**服务 → AtomDNS 智能 DNS**（纯 JS 视图 + rpcd ACL，不使用 Lua），
+菜单路径 `admin/services/atomdns`，即 `/cgi-bin/luci/admin/services/atomdns`；
+菜单标题、页面标题、ACL 描述与页面文案均已汉化：
 
 - **服务状态**：运行中/已停止、PID、运行时长、内存/线程、程序/WebUI 版本；
 - **DNS 接管**：已接管/未接管、`LAN :53 → dnsmasq → AtomDNS`；
@@ -240,34 +242,49 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
 
 ### 本地
 
+#### 先拿到源包（二选一）
+
+源包名固定为 `atomdns-openwrt-<version>-<arch>.tar.gz`，内含静态二进制、默认配置、
+procd 脚本与 LuCI 页面。获取方式：
+
+- **方式 A：克隆本仓库后自己组装**（无需可信 Release，全程可复现）
+  把上游预编译的静态 musl 二进制（见上游 Release 的
+  `atomdns-linux-amd64-musl.tar.gz` / `atomdns-linux-arm64.tar.gz`）和配套
+  `config_rust.zip` 放到本地，然后：
+
+  ```sh
+  git clone https://github.com/LianXia233/atomdns-openwrt.git
+  cd atomdns-openwrt
+  # 拉该 tag 的配套配置包并校验（哈希见 .github/workflows/build.yml 的 CONFIG_ZIP_SHA256）
+  curl -fsSLO https://github.com/jasonxtt/atomdns/releases/download/v0.7.1/config_rust.zip
+  echo '4a610c1477571f11dd0136ac9738cdbcc33050d125a9ad20d0a2ac8adc9a4868  config_rust.zip' | sha256sum -c -
+  # ARCH 同时决定源包名与 apk 的 arch（x86_64 / aarch64_cortex-a53 / aarch64_generic）
+  ARCH=x86_64 VERSION=1.0.0 ./build-bundle.sh /path/to/atomdns-linux-amd64-musl.tar.gz \
+    config_rust.zip dist
+  ```
+
+- **方式 B：直接下载 CI 发布的源包**
+  每个架构的源包随 Release 一起发布，见下方「📦 发布」；下载后可用
+  `SOURCE_SHA256SUMS` 校验，再拷进 SDK 的 `dl/` 即可，无需本机装 Rust。
+
+#### 进 SDK 打包
+
 ```sh
-# 0) 需要：官方 Rust 工具链、zig、cargo-zigbuild、对应平台的 OpenWrt apk SDK
-rustup target add x86_64-unknown-linux-musl     # 或 aarch64-unknown-linux-musl
-pip install ziglang cargo-zigbuild
-
-# 1) 编译静态二进制（浅克隆上游 tag 并核对提交；ATOMDNS_BUILD_VERSION 决定程序版本号）
-git clone --depth 1 --branch v0.6.6 https://github.com/jasonxtt/atomdns.git
-cd atomdns
-test "$(git rev-parse HEAD)" = b99b082ddfb208fb41b35a7edd420c4f02437078
-ATOMDNS_BUILD_VERSION=v1.0.0 cargo zigbuild --locked \
-  -p atomdns-native-host --release --target x86_64-unknown-linux-musl
-tar -C rust/target/x86_64-unknown-linux-musl/release \
-  --owner=0 --group=0 --numeric-owner -czf /tmp/atomdns-linux-amd64.tar.gz atomdns
-cd -
-
-# 2) 组装源包（ARCH 同时决定源包名与 apk 的 arch）
-ARCH=x86_64 VERSION=1.0.0 ./build-bundle.sh /tmp/atomdns-linux-amd64.tar.gz \
-  /path/to/config_rust.zip dist
-
-# 3) 进 SDK 打包（架构后缀与 sha256 都从命令行传入，无需改 Makefile）
-HASH=$(sha256sum dist/atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d' ' -f1)
 mkdir -p <sdk>/package/atomdns && cp Makefile <sdk>/package/atomdns/
-cp dist/atomdns-openwrt-1.0.0-x86_64.tar.gz <sdk>/dl/
+cp dist/atomdns-openwrt-1.0.0-x86_64.tar.gz <sdk>/dl/   # 用方式 B 时把下载的包放这里
 cd <sdk> && make defconfig
+# Makefile 的 PKG_HASH 默认是 skip（跳过校验），本地开箱即用；
+# 需要强校验时从命令行传入真实 sha256（该架构源包的哈希）即可，无需改 Makefile：
+HASH=$(sha256sum atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d' ' -f1)
 make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 ```
 
 产物在 `<sdk>/bin/packages/<arch>/base/atomdns-<version>-r<release>.apk`。
+
+> 若想完全从源码重新编译上游二进制（而不是用预编译包），参照 CI 的 `binary` job：
+> `git clone --depth 1 --branch v0.7.1 https://github.com/jasonxtt/atomdns.git` 并核对
+> 提交 `e9558b64dd436695800b8502eff135f1be80004e`，再用 `cargo zigbuild` 编译
+> `atomdns-native-host`。`ATOMDNS_BUILD_VERSION` 决定注入的程序版本号。
 
 ## 📦 发布
 
@@ -278,15 +295,19 @@ make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 | --- | --- |
 | `atomdns-1.0.0-r3-<arch>-<发行线>.apk` | 单包（程序 + 配置 + LuCI + 接管脚本），共 9 个 |
 | `SHA256SUMS` | 全部 apk 的校验和 |
+| `atomdns-openwrt-1.0.0-<arch>.tar.gz` | 打包用源包，每个架构一份（跨发行线共用），可直接放进 SDK 的 `dl/` |
+| `SOURCE_SHA256SUMS` | 全部源包的校验和，下载后可用它核对并作为 `PKG_HASH` 传入 |
 
 命名规则：`<arch>` ∈ `x86_64` / `aarch64_cortex-a53` / `aarch64_generic`，
 `<发行线>` ∈ `openwrt-25.12` / `openwrt-snapshot` / `immortalwrt-25.12`。
 
 Release 只保留 r3 多架构资产（旧的单架构 `r1` 已移除）；每个 apk 的 `arch` 与 `version`
-均由 CI 用 `apk adbdump` 断言后才上传。
+均由 CI 用 `apk adbdump` 断言后才上传。源包按内容哈希去重（同一 arch 的三条发行线是同一份
+tar.gz），单独用 `SOURCE_SHA256SUMS` 列出。
 
 版本策略：`vX.Y.Z` 为打包发布版本；内置 AtomDNS 程序版本由
-`ATOMDNS_BUILD_VERSION` 注入，WebUI 清单同步为该版本。上游源码固定为 `v0.6.6`。
+`ATOMDNS_BUILD_VERSION` 注入，WebUI 清单同步为该版本。上游源码固定为 `v0.7.1`
+（提交 `e9558b64dd436695800b8502eff135f1be80004e`）。
 
 ## ⚠️ 注意
 
@@ -303,4 +324,23 @@ Release 只保留 r3 多架构资产（旧的单架构 `r1` 已移除）；每�
 
 本仓库的打包脚本、procd 脚本、DNS 接管脚本与 LuCI 视图均为 **GPL-3.0**（见 [LICENSE](LICENSE)）。
 AtomDNS 本体版权归 [jasonxtt/atomdns](https://github.com/jasonxtt/atomdns)（GPL-3.0）；
-本仓库不直接分发上游源码，CI 在构建时按固定 tag 浅克隆，并校验提交哈希 `b99b082`。
+本仓库不直接分发上游源码，CI 在构建时按固定 tag 浅克隆，并校验提交哈希 `e9558b6`。
+
+## 🗂 目录结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `Makefile` | OpenWrt 包定义（SECTION/CATEGORY/SUBMENU、安装脚本）；拷到 SDK 的 `package/atomdns/` 即可。`PKG_HASH` 默认 `skip`，命令行可覆盖 |
+| `build-bundle.sh` | 把静态二进制 + 默认配置 + procd/LuCI 组装成 `atomdns-openwrt-<ver>-<arch>.tar.gz` 源包，固定 mtime 保证可复现 |
+| `config-extra/` | 构建时追加的直连白名单（`whitelist.txt`）等额外配置 |
+| `files/` | 随包安装到设备的运行时脚本：procd 服务（`atomdns.init`）、开机恢复（`atomdns-recover.init`）、DNS 接管/配置工具（`atomdns-dnsctl`、`atomdns-configctl`）、apk 保护路径清单 |
+| `luci/htdocs/` | LuCI 纯 JS 视图 `view/atomdns/overview.js`（状态、日志、高级设置） |
+| `luci/root/` | LuCI 菜单 `usr/share/luci/menu.d/luci-app-atomdns.json`（路径 `admin/services/atomdns`）与 rpcd ACL `usr/share/rpcd/acl.d/luci-app-atomdns.json` |
+| `scripts/` | 构建期配置注入脚本：`patch-config.py`（注入腾讯 DoH、白名单）、`update-rules.py`（在线更新 SRS 分流规则）；由 `build-bundle.sh` 调用 |
+| `tools/` | 开发/真机调试工具：`check_luci_page.py`（Playwright 无头校验 LuCI 页面）、`sftp_put.py`（SFTP 上传单个文件）。不参与构建 |
+| `.github/workflows/build.yml` | CI：编静态二进制 → 各 SDK 打包 apk → 随 Release 发布 apk 与源包 |
+| `docs/` | GitHub Pages 介绍页与 Release 说明（`release-<tag>.md`） |
+
+路径约定：所有打包相关输入都在仓库根目录或上述固定子目录，`build-bundle.sh` 通过
+`HERE`（脚本所在目录）拼接路径，因此在任意工作目录下调用都不会错位；产物统一输出到
+`dist/`（已在 `.gitignore` 中忽略）。源码换行统一 LF（见 `.gitattributes`）。

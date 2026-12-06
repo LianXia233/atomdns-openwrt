@@ -6,6 +6,9 @@ from playwright.sync_api import sync_playwright
 
 HOST = os.environ.get("ROUTER_HOST")
 PASS = os.environ.get("ROUTER_PASS")
+# 页面里的「WebUI 版本」是打包版本（build-bundle.sh 注入 ui-manifest），
+# 随发布 tag 变化；可用 RELEASE_VERSION 覆盖该断言。
+RELEASE_VERSION = os.environ.get("RELEASE_VERSION", "v1.0.0")
 if not HOST or not PASS:
     sys.exit("set ROUTER_HOST and ROUTER_PASS first")
 BASE = "http://" + HOST + "/cgi-bin/luci"
@@ -32,7 +35,7 @@ def main():
         page.wait_for_selector("text=高级设置", timeout=25000)
 
         body = page.inner_text("body")
-        for key in ["AtomDNS", "运行中", "打开 WebUI", "5335", "9099", "v0.6.6",
+        for key in ["AtomDNS", "运行中", "打开 WebUI", "5335", "9099", RELEASE_VERSION,
                     "DNS 接管", "已接管", "高级设置", "运行模式", "RealIP",
                     "SOCKS5 代理", "保存并重启"]:
             print(("OK   " if key in body else "MISS ") + key)

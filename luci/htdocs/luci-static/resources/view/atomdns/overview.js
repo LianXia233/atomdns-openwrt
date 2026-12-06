@@ -385,6 +385,8 @@ function field(label, control) {
 }
 
 return view.extend({
+	title: 'AtomDNS 智能 DNS',
+
 	load: function() {
 		return loadStatus();
 	},
