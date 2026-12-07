@@ -10,10 +10,13 @@ Idempotent. Used by build-bundle.sh so CI and local builds ship the same default
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 EXTRA_WHITELIST = HERE.parent / "config-extra" / "whitelist.txt"
+
+DOMESTIC_CONCURRENT = 4
 
 TENCENT = [
     ("腾讯DOH", "https://doh.pub/dns-query", "119.29.29.29"),
@@ -44,17 +47,18 @@ def patch_domestic(config: pathlib.Path) -> list[str]:
     if end < 0:
         end = len(text)
     head, body = text[:start], text[start:end]
-    marker = "      concurrent:"
-    pos = body.find(marker)
-    if pos < 0:
-        raise SystemExit(f"{path}: domestic 组没有 concurrent")
-    line_end = body.find("\n", pos)
-    if line_end < 0:
-        line_end = len(body)
-    old_line = body[pos:line_end]
-    if not old_line.startswith("      concurrent: 4"):
-        body = body[:pos] + "      concurrent: 4" + old_line[len("      concurrent: 2"):] + body[line_end:]
-        notes.append("国内组 concurrent=4")
+
+    # 用正则替换，不要按定长切片拼字符串：上游若写成 `concurrent: 12`，
+    # 定长切片会留下尾数变成 `concurrent: 42`（并发数被悄悄改掉，且不报错）。
+    pattern = re.compile(r"(?m)^([ \t]*concurrent:[ \t]*)([0-9]+)([ \t]*(?:#.*)?)$")
+    match = pattern.search(body)
+    if match is None:
+        raise SystemExit(f"{path}: domestic 组没有找到 concurrent 数字行")
+    if int(match.group(2)) != DOMESTIC_CONCURRENT:
+        body = pattern.sub(
+            lambda m: f"{m.group(1)}{DOMESTIC_CONCURRENT}{m.group(3)}", body, count=1
+        )
+        notes.append(f"国内组 concurrent={DOMESTIC_CONCURRENT}")
     path.write_text(head + body + text[end:], encoding="utf-8")
     return notes
 
