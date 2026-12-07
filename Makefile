@@ -1,41 +1,72 @@
 # AtomDNS for OpenWrt (apk / apk-tools 3, OpenWrt main & ImmortalWrt SNAPSHOT)
 #
-# 本包不编译 Rust：CI 用官方 rustup 工具链（aarch64-unknown-linux-musl +
+# 本包不编译 Rust：CI 用官方 rustup 工具链（aarch64/x86_64-unknown-linux-musl +
 # cargo-zigbuild）编出静态二进制，OpenWrt SDK 只负责把「二进制 + 默认配置 +
-# procd 脚本 + LuCI 页面」打成一个 apk。
+# 运行时脚本 + LuCI 页面 + 许可证」打成一个 apk。
+#
+# 单包策略（有意为之，不拆 luci-app-atomdns）：目标用户是路由器上手工安装的用户，
+# 一个 apk 装完即可用。仓库里的 files/ 目录按设备安装路径镜像，
+# 所以本 Makefile 的安装段几乎只是逐目录 cp。
 #
 # 源包（atomdns-openwrt-<version>-<arch>.tar.gz）有两种获取方式：
 #   1) 克隆本仓库后本地生成（推荐，见 README「本地构建」）：
-#        VERSION=1.0.0 ./build-bundle.sh atomdns-linux-arm64.tar.gz config_rust.zip dist
-#   2) 从本仓库 Release 下载已经构建好的同名源包（每个架构一个，附 SHA256SUMS）。
+#        ARCH=x86_64 VERSION=1.0.0 ./build-bundle.sh atomdns-linux-amd64-musl.tar.gz config_rust.zip dist
+#   2) 从本仓库 Release 下载 CI 已构建好的同名源包（每个架构一个，见 SOURCE_SHA256SUMS）。
 #
 # 用法（详见 README.md）：
 #   cp dist/atomdns-openwrt-1.0.0-aarch64.tar.gz <sdk>/dl/
-#   cp Makefile <sdk>/package/atomdns/Makefile
-#   cd <sdk> && make package/atomdns/compile V=s
-#   （PKG_HASH 默认 skip 跳过校验；发布构建请用命令行 PKG_HASH=<真实 sha256> 覆盖）
+#   mkdir -p <sdk>/package/atomdns && cp Makefile <sdk>/package/atomdns/Makefile
+#   cd <sdk> && make defconfig
+#   make PKG_VERSION=1.0.0 ATOMDNS_ARCH=aarch64 PKG_HASH=<该源包的 sha256> package/atomdns/compile V=s
 
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=atomdns
-PKG_VERSION:=1.0.0
-PKG_RELEASE:=3
+# 版本的唯一事实来源是 git tag；这里用 ?= 以便 CI / 命令行覆盖
+# （CI 必须传 PKG_VERSION，否则源包名、Build 目录与 apk 版本都会跟 tag 脱钩）。
+PKG_VERSION?=1.0.0
+# 只改打包脚本/LuCI/配置默认值时递增 PKG_RELEASE，不改 PKG_VERSION。
+PKG_RELEASE?=4
 
 PKG_LICENSE:=GPL-3.0-only
-PKG_MAINTAINER:=jasonxtt <https://github.com/jasonxtt/atomdns>
+# 源包里带 LICENSE（build-bundle.sh 注入），构建系统会校验该文件存在；
+# 安装时装到 /usr/share/licenses/<pkg>/，GPL-3.0 随二进制分发要求。
+PKG_LICENSE_FILES:=LICENSE
+# 打包维护者（社区惯例是 Name <email>；本项目无公开邮箱，保留主页 URL）。
+# AtomDNS 程序本体的版权归上游 jasonxtt/atomdns，见 Package/atomdns/description。
+PKG_MAINTAINER:=LianXia233 <https://github.com/LianXia233>
 
 # 目标包架构后缀，也是 apk 的 arch（x86_64 / aarch64_cortex-a53 / aarch64_generic /
-# aarch64_cortex-a72 / aarch64_cortex-a76）。CI 用
-#   make ATOMDNS_ARCH=<arch> PKG_HASH=<该源包的 sha256> package/atomdns/compile
-# 覆盖；本地默认 aarch64。
+# aarch64_cortex-a72 / aarch64_cortex-a76）。CI 用命令行覆盖：
+#   make ATOMDNS_ARCH=<arch> PKG_VERSION=<x.y.z> PKG_HASH=<该源包的 sha256> package/atomdns/compile
+# 本地默认 aarch64。架构名单的唯一完整列表见 .github/matrix.json。
 ATOMDNS_ARCH?=aarch64
+# 把合法字符删干净，剩下的就是有问题的字符（tr -c 会把合法字符也原样输出，不能用）
+ATOMDNS_ARCH_BAD:=$(shell printf '%s' '$(ATOMDNS_ARCH)' | tr -d 'A-Za-z0-9_+-')
+ifneq ($(ATOMDNS_ARCH_BAD),)
+  $(error ATOMDNS_ARCH '$(ATOMDNS_ARCH)' 非法：只允许字母、数字、下划线、加号、连字符)
+endif
 
-# 预编译包：由 build-bundle.sh 生成并随 Release 发布（每个架构一个）。
-# PKG_HASH 默认 skip：本地把源包拷进 dl/ 后无需改 Makefile 即可编译；
-# CI 与需要校验的场景请用命令行 PKG_HASH=<该源包 sha256> 覆盖真实值。
+# 预编译源包：由 build-bundle.sh 生成并随 Release 发布（每个架构一份）。
+# 下面这张表放各架构源包的 sha256（构建 build-bundle.sh 会打印，Release 的
+# SOURCE_SHA256SUMS 里也列全）。留空 = 跳过校验，只为方便本地把源包拷进 dl/：
+# 那种用法下 make 不会去下载，哈希没有意义；一旦 PKG_SOURCE_URL 参与下载，
+# 请务必填真实哈希，否则等于关闭了完整性校验。
+PKG_HASH.x86_64:=
+PKG_HASH.aarch64:=
+PKG_HASH.aarch64_generic:=
+PKG_HASH.aarch64_cortex-a53:=
+PKG_HASH.aarch64_cortex-a72:=
+PKG_HASH.aarch64_cortex-a76:=
+PKG_HASH?=$(PKG_HASH.$(ATOMDNS_ARCH))
+ifeq ($(strip $(PKG_HASH)),)
+  $(info atomdns: 注意 —— 未提供 $(ATOMDNS_ARCH) 源包哈希，PKG_HASH 退化为 skip（不做下载校验）)
+  PKG_HASH:=skip
+endif
+
 PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH).tar.gz
 PKG_SOURCE_URL:=https://github.com/LianXia233/atomdns-openwrt/releases/download/v$(PKG_VERSION)
-PKG_HASH:=skip
+# dl/ 里没有该源包时会从 PKG_SOURCE_URL 下载；Release 未挂源包时请先本地生成。
 PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
 
 include $(INCLUDE_DIR)/package.mk
@@ -46,31 +77,34 @@ define Package/atomdns
   SUBMENU:=DNS
   TITLE:=MosDNS-compatible DNS splitter and cache (Rust, static)
   URL:=https://github.com/jasonxtt/atomdns
-  # DoH / DoT 上游与在线规则下载要走系统根证书（rustls-native-certs）。
+  # DoH / DoT 上游与在线规则下载要走系统根证书（程序用 rustls-native-certs）。
   DEPENDS:=+ca-bundle
 endef
 
 define Package/atomdns/description
- AtomDNS is a pure-Rust reimplementation of MosDNS with a WebUI, dedicated
- routing groups, route learning, online rule subscriptions and query audit.
- This package ships the upstream static musl binary, a ready-to-run
- configuration rooted at /etc/atomdns and the LuCI overview page
- (Services -> AtomDNS, JavaScript view). Starting the service takes over DNS
- for the LAN (LAN :53 -> dnsmasq -> AtomDNS); stopping it restores the
- original dnsmasq settings and removes the takeover rules.
+  AtomDNS is a pure-Rust reimplementation of MosDNS with a WebUI, dedicated
+  routing groups, route learning, online rule subscriptions and query audit.
+  The program itself is upstream work by jasonxtt/atomdns (GPL-3.0); this
+  package only repackages the upstream static musl binary together with a
+  ready-to-run configuration rooted at /etc/atomdns, the procd init scripts
+  and the LuCI overview page (Services -> AtomDNS, JavaScript view).
+  Starting the service takes over DNS for the LAN (LAN :53 -> dnsmasq ->
+  AtomDNS); stopping it restores the original dnsmasq settings and removes
+  the takeover rules. The AtomDNS WebUI itself listens on port 9099.
 endef
 
+# 没有编译步骤：源包里已经是最终产物。
 define Build/Compile
 endef
 
 define Package/atomdns/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/atomdns $(1)/usr/bin/atomdns
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-dnsctl $(1)/usr/bin/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-configctl $(1)/usr/bin/
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/init.d/atomdns $(1)/etc/init.d/
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/init.d/atomdns-recover $(1)/etc/init.d/
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-dnsctl $(1)/usr/bin/
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-configctl $(1)/usr/bin/
 	# apk 升级时保留用户对 /etc/atomdns 的修改（新默认值落成 *.apk-new）
 	$(INSTALL_DIR) $(1)/etc/apk/protected_paths.d
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/etc/apk/protected_paths.d/atomdns.list \
@@ -86,6 +120,9 @@ define Package/atomdns/install
 	$(CP) $(PKG_BUILD_DIR)/files/usr/share/luci/. $(1)/usr/share/luci/
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
 	$(CP) $(PKG_BUILD_DIR)/files/usr/share/rpcd/. $(1)/usr/share/rpcd/
+	# GPL-3.0：随包分发许可证文本（apk 惯例目录，便于 apk info --license 之外溯源）
+	$(INSTALL_DIR) $(1)/usr/share/licenses/atomdns
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE $(1)/usr/share/licenses/atomdns/GPL-3.0
 endef
 
 define Package/atomdns/conffiles
@@ -102,7 +139,7 @@ define Package/atomdns/postinst
 /etc/init.d/atomdns restart
 # 新装的 menu.d / acl.d 需要清缓存并让 rpcd 重新加载 ACL
 rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
-/etc/init.d/rpcd restart 2>/dev/null
+killall -q -HUP rpcd 2>/dev/null
 echo "atomdns: 已启动并接管 DNS（LAN -> dnsmasq -> AtomDNS），WebUI http://<router>:9099/"
 echo "atomdns: LuCI 页面在「服务 → AtomDNS」，高级设置里可改端口/模式/SOCKS 或取消接管"
 echo "atomdns: 停止服务会自动恢复原 dnsmasq 配置"
@@ -112,10 +149,14 @@ endef
 define Package/atomdns/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+# 卸载前先还原 DNS，再关服务、关自启（顺序不能反：stop 会调用 restore）
 /usr/bin/atomdns-dnsctl restore >/dev/null 2>&1
 /etc/init.d/atomdns stop
 /etc/init.d/atomdns disable
 /etc/init.d/atomdns-recover disable
+# 与本包 postinst 对称：menu.d / acl.d 被删掉后要让 LuCI 忘掉缓存
+rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*
+killall -q -HUP rpcd 2>/dev/null
 exit 0
 endef
 
