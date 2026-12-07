@@ -446,9 +446,12 @@ jobs:
           shopt -s nullglob
           rm -rf /tmp/srcpick && mkdir -p /tmp/srcpick
           for meta in dist/*.tar.gz.sha256; do
-            expected=$(cut -d' ' -f1 "$meta")
-            name=$(cut -d' ' -f2 "$meta")
-            if [ -f "dist/$name" ] && [ "$(sha256sum "dist/$name" | cut -d' ' -f1)" = "$expected" ]; then
+            # 必须用 awk 取字段：.sha256 是 “<hash>  <name>” 两个空格，
+            # cut -d' ' 的第二段会是空串（原实现就是这样，导致源包永远收集不到）
+            expected=$(awk '{ print $1; exit }' "$meta")
+            name=$(awk '{ print $2; exit }' "$meta")
+            if [ -n "$name" ] && [ -f "dist/$name" ] &&
+               [ "$(sha256sum "dist/$name" | cut -d' ' -f1)" = "$expected" ]; then
               cp -n "dist/$name" /tmp/srcpick/ || true
             fi
           done
