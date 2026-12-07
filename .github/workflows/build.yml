@@ -5,11 +5,14 @@ name: Build OpenWrt APK (amd64 / arm64)
 #
 # 流程：先按 CPU 架构编出静态 musl 二进制（amd64 / arm64 各一次），
 # 再用各平台 SDK 打包 —— 同一份 arm64 二进制在不同 SDK 下打出不同 arch 的 apk。
+#
+# 平台矩阵放在 .github/matrix.json，不要再往本文件里塞 arch 名单。
 
 on:
   push:
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -21,8 +24,13 @@ on:
         type: boolean
         default: false
 
+# 默认最小权限：只有 release job 需要写
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # 上游 AtomDNS 源码与配套配置：源码按 tag 浅克隆，并校验提交哈希
@@ -34,19 +42,75 @@ env:
   ZIGLANG_VERSION: '0.17.1'
   CARGO_ZIGBUILD_VERSION: '0.24.1'
   # 发行线：OpenWrt 25.12 最新正式版 + SNAPSHOT，以及 ImmortalWrt 25.12。
-  # 三者都是 apk，同一平台的包架构名一致。
+  # 三者都是 apk，同一平台的包架构名一致。升级小版本只改这里。
+  # SDK URL 由 .github/matrix.json 的 sdk_base_template 用 @变量@ 展开，
+  # 这里只留版本号一处（旧版把整串 URL 也写了一遍，升级小版本容易漏改）。
   OPENWRT_RELEASE: '25.12.6'
   IMMORTALWRT_RELEASE: '25.12.2'
+  # 复现构建的缺省时间基准（2026-11-10 UTC）；有 head_commit 时由 prepare 折算成
+  # epoch 并经 job 输出下发，见 needs.prepare.outputs.epoch
+  SOURCE_DATE_EPOCH: '1794268800'
 
 jobs:
+  lint:
+    name: Lint (shell / python / js / json / package structure)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Shell syntax + shellcheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t SH < <(git ls-files '*.sh' 'files/etc/init.d/*' 'files/usr/bin/*')
+          printf '%s\n' "${SH[@]}"
+          for f in "${SH[@]}"; do sh -n "$f"; done
+          # runner 自带 shellcheck
+          shellcheck -S warning -e SC1091 "${SH[@]}"
+
+      - name: Python syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/*.py tools/*.py
+
+      - name: JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in $(git ls-files 'files/www/**/*.js'); do node --check "$f"; done
+
+      - name: JSON + repo metadata checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in $(git ls-files '*.json'); do python3 -m json.tool "$f" >/dev/null || exit 1; done
+          python3 -c "import yaml,sys,glob; [yaml.safe_load(open(p)) for p in glob.glob('.github/workflows/*.yml')]; print('workflow yaml OK')"
+          python3 tools/check_pkg_structure.py
+
+      - name: crlf / tabs sanity
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rlU $'\r' --include='*.sh' --include='*.js' --include='*.py' . 2>/dev/null; then
+            echo "::error::上面这些文件带 CRLF，设备上 /bin/sh 会因为 \\r 报错"
+            exit 1
+          fi
+
   prepare:
     name: Prepare matrix
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       tag: ${{ steps.version.outputs.tag }}
       number: ${{ steps.version.outputs.number }}
+      package-release: ${{ steps.version.outputs.package_release }}
+      epoch: ${{ steps.version.outputs.epoch }}
     steps:
+      - uses: actions/checkout@v7
+
       - name: Resolve version
         id: version
         shell: bash
@@ -63,8 +127,20 @@ jobs:
           esac
           echo "tag=$V" >> "$GITHUB_OUTPUT"
           echo "number=${V#v}" >> "$GITHUB_OUTPUT"
+          # apk 的 -rN 从 Makefile 读，避免 CI 与 Makefile 两边各写一份
+          PR=$(sed -n 's/^PKG_RELEASE?=\(.*\)$/\1/p' Makefile)
+          [ -n "$PR" ] || { echo "Makefile 里没有 PKG_RELEASE?=" >&2; exit 1; }
+          echo "package_release=$PR" >> "$GITHUB_OUTPUT"
+          # 复现构建的时间基准：优先本次提交的时间，取不到就用缺省值
+          STAMP=$(git log -1 --pretty=%ct 2>/dev/null || true)
+          echo "epoch=${STAMP:-1794268800}" >> "$GITHUB_OUTPUT"
+          # 版本号必须与 Makefile 缺省一致，或有意识地在 make 时覆盖
+          MV=$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile)
+          if [ "${MV}" != "${V#v}" ]; then
+            echo "::warning::Makefile 的 PKG_VERSION?=${MV}，本次 tag 是 ${V}；构建时会以 tag 为准"
+          fi
 
-      - name: Build platform x SDK matrix
+      - name: Build platform x distro matrix
         id: plan
         shell: bash
         run: |
@@ -72,27 +148,26 @@ jobs:
           python3 - <<'PY' > /tmp/matrix.json
           import json, os
 
-          # 要覆盖的 amd64 / arm64 平台；arch 必须与 SDK 的 apk arch 一致。
-          # 只出这三个包架构：x86_64 / aarch64_cortex-a53 / aarch64_generic。
-          platforms = [
-              dict(arch="x86_64", board="x86", subtarget="64",
-                   binary="amd64", rust="x86_64-unknown-linux-musl"),
-              dict(arch="aarch64_cortex-a53", board="mediatek", subtarget="filogic",
-                   binary="arm64", rust="aarch64-unknown-linux-musl"),
-              dict(arch="aarch64_generic", board="rockchip", subtarget="armv8",
-                   binary="arm64", rust="aarch64-unknown-linux-musl"),
-          ]
-          sources = [
-              dict(source="openwrt-25.12",
-                   sdk_base="https://downloads.openwrt.org/releases/"
-                             + os.environ["OPENWRT_RELEASE"] + "/targets"),
-              dict(source="openwrt-snapshot",
-                   sdk_base="https://downloads.openwrt.org/snapshots/targets"),
-              dict(source="immortalwrt-25.12",
-                   sdk_base="https://downloads.immortalwrt.org/releases/"
-                             + os.environ["IMMORTALWRT_RELEASE"] + "/targets"),
-          ]
-          rows = [{**p, **s} for p in platforms for s in sources]
+          spec = json.load(open(".github/matrix.json", encoding="utf-8"))
+          platforms = [p for p in spec["platform"] if p.get("enabled", True) is not False]
+          rows = []
+          for p in platforms:
+              for d in spec["distro"]:
+                  base = d.get("sdk_base", "")
+                  if not base and d.get("sdk_base_template"):
+                      var = d.get("release_var", "")
+                      ver = os.environ.get(var, "")
+                      if not ver:
+                          raise SystemExit(f"缺少环境变量 {var}（{d['source']}）")
+                      base = d["sdk_base_template"].replace(f"@{var}@", ver)
+                  if not base:
+                      raise SystemExit(f"{d['source']} 既没有 sdk_base 也没有 sdk_base_template")
+                  row = {k: v for k, v in p.items() if not k.startswith("_")}
+                  row["source"] = d["source"]
+                  row["sdk_base"] = base
+                  rows.append(row)
+          if not rows:
+              raise SystemExit("matrix 为空：检查 .github/matrix.json 的 enabled 标记")
           print(json.dumps({"include": rows}, ensure_ascii=False))
           PY
           {
@@ -103,10 +178,17 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           python3 -c 'import json; d=json.load(open("/tmp/matrix.json")); print(len(d["include"]), "package combos")'
 
+      - name: Show plan
+        shell: bash
+        run: |
+          echo "tag=${{ steps.version.outputs.tag }} release=r${{ steps.version.outputs.package_release }}"
+          echo '${{ steps.plan.outputs.matrix }}' | python3 -m json.tool
+
   binary:
     name: Build ${{ matrix.binary }} static binary
     needs: prepare
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -124,7 +206,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+          curl --proto '=https' --tlsv1.2 --retry 5 --retry-all-errors -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN}"
           . "$HOME/.cargo/env"
           rustup target add "${{ matrix.rust }}" --toolchain "${RUST_TOOLCHAIN}"
@@ -135,7 +217,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -m pip install --user \
+          python3 -m pip install --user --retries 5 \
             "ziglang==${ZIGLANG_VERSION}" "cargo-zigbuild==${CARGO_ZIGBUILD_VERSION}"
           # ziglang 的 wheel 不安装 console script，二进制在包目录里。
           ZIG=$(python3 -c 'import ziglang, os; print(os.path.join(os.path.dirname(ziglang.__file__), "zig"))')
@@ -146,10 +228,18 @@ jobs:
           "$HOME/.local/bin/zig" version
           "$HOME/.local/bin/cargo-zigbuild" --version
 
+      - name: Restore cargo cache
+        uses: actions/cache@v5
+        with:
+          path: /tmp/atomdns-cargo
+          key: cargo-${{ matrix.rust }}-${{ env.UPSTREAM_COMMIT }}
+
       - name: Build AtomDNS for ${{ matrix.rust }}
         shell: bash
         env:
           ATOMDNS_BUILD_VERSION: ${{ needs.prepare.outputs.tag }}
+          CARGO_HOME: /tmp/atomdns-cargo
+          SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.epoch }}
         run: |
           set -euo pipefail
           . "$HOME/.cargo/env"
@@ -173,6 +263,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp "$BIN" "$GITHUB_WORKSPACE/out/atomdns"
           tar -C "$GITHUB_WORKSPACE/out" --owner=0 --group=0 --numeric-owner \
+            --mtime="@${SOURCE_DATE_EPOCH:-0}" \
             -czf "$GITHUB_WORKSPACE/out/atomdns-linux-${{ matrix.binary }}.tar.gz" atomdns
           sha256sum "$GITHUB_WORKSPACE/out/atomdns-linux-${{ matrix.binary }}.tar.gz"
 
@@ -186,13 +277,17 @@ jobs:
   package:
     name: ${{ matrix.source }} · ${{ matrix.arch }}
     needs: [prepare, binary]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     env:
       ARCH: ${{ matrix.arch }}
       SDK_BASE: ${{ matrix.sdk_base }}
+      SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.epoch }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -211,7 +306,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -l out
-          curl -fsSL -o /tmp/config_rust.zip \
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/config_rust.zip \
             "https://github.com/jasonxtt/atomdns/releases/download/${UPSTREAM_TAG}/config_rust.zip"
           echo "${CONFIG_ZIP_SHA256}  /tmp/config_rust.zip" | sha256sum -c -
           ./build-bundle.sh "out/atomdns-linux-${{ matrix.binary }}.tar.gz" /tmp/config_rust.zip dist
@@ -221,18 +316,29 @@ jobs:
           # 也可 sha256sum 后作为 PKG_HASH 传入，避免默认 0 值导致的校验失败。
           echo "$HASH  atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" \
             > "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz.sha256"
+          {
+            echo "### ${ARCH} 源包（${{ matrix.source }}）"
+            echo
+            echo "- sha256: \`$HASH\`"
+            echo "- 体积：$(du -h "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -f1)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # --- OpenWrt / ImmortalWrt SDK: packaging only (no Rust inside OpenWrt) ---
-      - name: Download the ${{ matrix.source }} SDK
+      - name: Download and verify the ${{ matrix.source }} SDK
         shell: bash
         run: |
           set -euo pipefail
           DIR="${SDK_BASE}/${{ matrix.board }}/${{ matrix.subtarget }}"
-          FILE=$(curl -fsSL "$DIR/" \
-            | grep -oE '[a-z0-9._-]*sdk-[^"<>]+\.tar\.zst' | head -n1 || true)
+          PAGE=$(curl -fsSL --retry 5 --retry-all-errors "$DIR/")
+          FILE=$(printf '%s\n' "$PAGE" \
+            | grep -oE '[a-z0-9._-]*sdk-[^"<>]+\.tar\.zst' | sort -u | head -n1)
           [ -n "$FILE" ] || { echo "::error::no SDK in $DIR"; exit 1; }
-          echo "SDK: $DIR/$FILE"
-          curl -fsSL -o /tmp/sdk.tar.zst "$DIR/$FILE"
+          # 执行第三方 tarball 里的构建脚本前先校验哈希（同目录就有 sha256sums）
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/sha256sums "$DIR/sha256sums"
+          grep -F "  $FILE" /tmp/sha256sums | sha256sum -c - \
+            || { echo "::error::SDK checksum mismatch for $FILE"; exit 1; }
+          echo "SDK: $DIR/$FILE (sha256 verified)"
+          curl -fsSL --retry 5 --retry-all-errors -o /tmp/sdk.tar.zst "$DIR/$FILE"
           mkdir -p /tmp/sdk
           tar --zstd -xf /tmp/sdk.tar.zst -C /tmp/sdk --strip-components=1
           test -x /tmp/sdk/scripts/feeds
@@ -242,6 +348,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.number }}
+          RELEASE_NO: ${{ needs.prepare.outputs.package-release }}
         run: |
           set -euo pipefail
           cd /tmp/sdk
@@ -249,19 +356,23 @@ jobs:
           mkdir -p package/atomdns
           cp "$GITHUB_WORKSPACE/Makefile" package/atomdns/Makefile
           make defconfig >/dev/null
-          # 命令行覆盖架构后缀和该架构源包的 sha256；Makefile 里的默认值只服务本地 aarch64 构建。
-          make ATOMDNS_ARCH="${ARCH}" PKG_HASH="${BUNDLE_HASH}" \
-            package/atomdns/compile V=s -j"$(nproc)"
+          # 架构后缀、版本号与源包哈希全部从命令行传入；Makefile 里的缺省值只服务本地。
+          make PKG_VERSION="${VERSION}" PKG_RELEASE="${RELEASE_NO}" \
+            ATOMDNS_ARCH="${ARCH}" PKG_HASH="${BUNDLE_HASH}" \
+            package/atomdns/compile V=s -j"$(nproc)" | tee /tmp/build.log
           APK=$(find bin/packages -path "*/${ARCH}/*" -name 'atomdns-*.apk' | head -n1)
           [ -n "$APK" ] || { echo "::error::no apk produced for ${ARCH}"; exit 1; }
           echo "APK: $APK"
           # 元数据里的 arch / 版本号必须与本次目标一致
           staging_dir/host/bin/apk adbdump "$APK" > /tmp/adbdump.txt
-          grep -E '^\s+(name|version|arch):' /tmp/adbdump.txt | head -5 || true
+          grep -E '^\s+(name|version|arch|license|maintainer):' /tmp/adbdump.txt | head -8 || true
           grep -q "arch: ${ARCH}" /tmp/adbdump.txt \
             || { echo "::error::apk arch mismatch, expected ${ARCH}"; exit 1; }
           grep -Eq "version: ${VERSION}-r[0-9]+" /tmp/adbdump.txt \
             || { echo "::error::apk version mismatch, expected ${VERSION}-rN"; exit 1; }
+          # 许可证随包：PKG_LICENSE_FILES 缺失会让构建直接失败，这里再确认元数据落对了
+          grep -E '^license:' /tmp/adbdump.txt \
+            || { echo "::error::apk 元数据里没有 license 字段"; exit 1; }
           mkdir -p "$GITHUB_WORKSPACE/dist"
           NAME=$(basename "$APK" .apk)
           cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}-${{ matrix.source }}.apk"
@@ -290,7 +401,10 @@ jobs:
     name: Publish release
     needs: [prepare, package]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7

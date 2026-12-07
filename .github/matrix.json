@@ -1,0 +1,79 @@
+{
+  "_comment": [
+    "打包矩阵的唯一事实来源：包架构 -> 目标平台 -> 用哪个 CPU 架构的二进制。",
+    "arch 必须等于该 SDK 的 packages 索引里的 architecture 名（apk 的 arch）。",
+    "同一 binary 可以被多个 arch 复用（arm64 二进制可打给所有 aarch64_*）。",
+    "- **加一条发行线**：在 `distro` 追加一项，`sdk_base_template` 里用 @VAR@ 引用 build.yml 的版本变量；固定不变的线直接写 `sdk_base`。",
+    "不需要改 build.yml / build-bundle.sh / README 里的任何代码。",
+    "mips / armv7 等 32 位架构需要先在上游 Release 里找到对应的 musl 静态二进制。",
+    "board/subtarget 必须与 <release>/targets/<board>/<subtarget>/ 的目录名一致；",
+    "树莓派在 23.05 之后叫 bcm27xx，旧名 brcm27xx 已不存在。"
+  ],
+  "platform": [
+    {
+      "arch": "x86_64",
+      "board": "x86",
+      "subtarget": "64",
+      "binary": "amd64",
+      "rust": "x86_64-unknown-linux-musl"
+    },
+    {
+      "arch": "aarch64_cortex-a53",
+      "board": "mediatek",
+      "subtarget": "filogic",
+      "binary": "arm64",
+      "rust": "aarch64-unknown-linux-musl"
+    },
+    {
+      "arch": "aarch64_generic",
+      "board": "rockchip",
+      "subtarget": "armv8",
+      "binary": "arm64",
+      "rust": "aarch64-unknown-linux-musl"
+    },
+    {
+      "arch": "aarch64_cortex-a72",
+      "enabled": false,
+      "board": "bcm27xx",
+      "subtarget": "bcm2711",
+      "binary": "arm64",
+      "rust": "aarch64-unknown-linux-musl",
+      "_note": "需要时可启用：与上面两条共用 arm64 二进制，只是换 SDK 目录（SDK 目录 targets/bcm27xx/bcm2711、bcm2712 已核实存在）"
+    },
+    {
+      "arch": "aarch64_cortex-a76",
+      "enabled": false,
+      "board": "bcm27xx",
+      "subtarget": "bcm2712",
+      "binary": "arm64",
+      "rust": "aarch64-unknown-linux-musl",
+      "_note": "树莓派 5（SDK 目录 targets/bcm27xx/bcm2711、bcm2712 已核实存在）"
+    }
+  ],
+  "rust_target": [
+    {
+      "binary": "amd64",
+      "rust": "x86_64-unknown-linux-musl"
+    },
+    {
+      "binary": "arm64",
+      "rust": "aarch64-unknown-linux-musl"
+    }
+  ],
+  "distro": [
+    {
+      "source": "openwrt-25.12",
+      "sdk_base_template": "https://downloads.openwrt.org/releases/@OPENWRT_RELEASE@/targets",
+      "release_var": "OPENWRT_RELEASE"
+    },
+    {
+      "source": "openwrt-snapshot",
+      "sdk_base": "https://downloads.openwrt.org/snapshots/targets"
+    },
+    {
+      "source": "immortalwrt-25.12",
+      "sdk_base_template": "https://downloads.immortalwrt.org/releases/@IMMORTALWRT_RELEASE@/targets",
+      "release_var": "IMMORTALWRT_RELEASE"
+    }
+  ]
+}
