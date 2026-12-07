@@ -54,10 +54,10 @@ stop_service() {
 	/usr/bin/atomdns-dnsctl restore >/dev/null 2>&1
 }
 
-service_triggers() {
-	procd_add_reload_trigger atomdns
-}
-
+# 本包不用 UCI 配置（设置直接落在 /etc/atomdns 下的 YAML 与标记文件里），
+# 所以这里**不注册** procd_add_reload_trigger —— 没有 /etc/config/atomdns，
+# `uci commit atomdns` 不会产生任何事件，留着只会让人误以为 reload 会自动触发。
+# 需要重载请显式 `/etc/init.d/atomdns reload`（等价于重启并重新接管）。
 reload_service() {
 	stop
 	start
