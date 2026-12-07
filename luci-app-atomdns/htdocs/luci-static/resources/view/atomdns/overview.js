@@ -35,9 +35,18 @@ var MANIFEST = ROOT + '/ui/main/ui-manifest.json';
 var STATE    = ROOT + '/webinfo/rust_config_update_state.json';
 var STARTER  = '/etc/rc.d/S99atomdns';
 
+/* procd 里 takeover / watchdog 都是 helper 实例，不是 AtomDNS 进程本身。
+ * watchdog 常驻，误把它当主进程会让页面显示"运行中"，并把 ash 进程的
+ * RSS / 线程数 / 运行时长当成 AtomDNS 的指标。 */
+var AUX_INSTANCES = { takeover: true, watchdog: true };
+
+var HEAVY_EVERY = 6;    /* 5s × 6 = 30s 才取一次日志与 schema */
+
 function sh(path, args) {
-	return fs.exec(path, args || []).catch(function() {
-		return { code: -1, stdout: '', stderr: '' };
+	return fs.exec(path, args || []).then(function(res) {
+		return { code: res.code, stdout: res.stdout || '', stderr: res.stderr || '' };
+	}).catch(function(err) {
+		return { code: -1, stdout: '', stderr: String((err && err.message) || err) };
 	});
 }
 
@@ -49,9 +58,31 @@ function exists(path) {
 	return fs.stat(path).then(function() { return true; }).catch(function() { return false; });
 }
 
+function json(text, fallback) {
+	try {
+		return JSON.parse(text || '') || fallback;
+	}
+	catch (e) {
+		return fallback;
+	}
+}
+
+/* 程序版本：只有 30s 的重刷新才重新跑一次 `atomdns version` */
+var versionCache = null;
+
+function callVersion(force) {
+	if (force || versionCache === null) {
+		versionCache = sh(BIN, [ 'version' ]).then(function(res) {
+			return (res.stdout || '').trim();
+		});
+	}
+
+	return versionCache;
+}
+
 function parseConfig(text) {
 	var out = { dns: [], api: '', webuiPort: 9099 };
-	var re = /^[ \t]*listen:[ \t]*"?([^"\n#]+?)"?[ \t]*$/gm;
+	var re = /^[ \t]*listen:[ \t]*"?([^"\n#]+?)"?[ \t]*(?:#.*)?$/gm;
 	var m;
 
 	while ((m = re.exec(text)) !== null) {
@@ -81,6 +112,25 @@ function startTicks(stat) {
 	var value = parseInt(fields[19], 10);
 
 	return isNaN(value) ? null : value;
+}
+
+/* 主实例优先；没有 main 时只认真正跑 atomdns 的实例，helper 一律排除 */
+function pickInstance(instances) {
+	if (instances.main && instances.main.running)
+		return instances.main;
+
+	var found = null;
+
+	Object.keys(instances).forEach(function(name) {
+		if (found || AUX_INSTANCES[name])
+			return;
+
+		var instance = instances[name] || {};
+		if (instance.running && instance.pid)
+			found = instance;
+	});
+
+	return found;
 }
 
 function fmtUptime(seconds) {
@@ -113,26 +163,41 @@ function fmtKB(kb) {
 	return kb + ' KB';
 }
 
-function loadStatus() {
-	return Promise.all([
-		sh(BIN, [ 'version' ]),
-		callServiceList('atomdns', true).catch(function() { return {}; }),
-		exists(STARTER),
-		rd(CONF),
-		rd(MANIFEST),
-		rd(STATE),
-		rd('/proc/uptime'),
-		sh(DNSCTL, [ 'status' ]),
-		sh(CFGCTL, [ 'get' ]),
-		sh(CFGCTL, [ 'schema' ]),
-		sh(CFGCTL, [ 'logs', '60' ])
-	]).then(function(results) {
+/* 上一轮的日志/schema，轻量刷新时复用，避免每 5 秒把 logread 全表扫一遍 */
+var lastLogs = '';
+var lastSchema = {};
+
+function loadStatus(heavy) {
+	var jobs = {
+		version: callVersion(heavy === true),
+		service: callServiceList('atomdns', true).catch(function() { return {}; }),
+		starter: exists(STARTER),
+		conf: rd(CONF),
+		manifest: rd(MANIFEST),
+		state: rd(STATE),
+		uptime: rd('/proc/uptime'),
+		dnsctl: sh(DNSCTL, [ 'status' ]),
+		cfgctl: sh(CFGCTL, [ 'get' ])
+	};
+
+	if (heavy) {
+		jobs.schema = sh(CFGCTL, [ 'schema' ]);
+		jobs.logs = sh(CFGCTL, [ 'logs', '60' ]);
+	}
+
+	var keys = Object.keys(jobs);
+
+	return Promise.all(keys.map(function(k) { return jobs[k]; })).then(function(values) {
+		var r = {};
+
+		keys.forEach(function(k, i) { r[k] = values[i]; });
+
 		var status = {
-			version: (results[0].stdout || '').trim(),
+			version: r.version || '',
 			running: false,
 			pid: null,
-			enabled: results[2],
-			cfg: parseConfig(results[3] || ''),
+			enabled: !!r.starter,
+			cfg: parseConfig(r.conf || ''),
 			uiVersion: '',
 			schema: null,
 			uptime: null,
@@ -141,65 +206,48 @@ function loadStatus() {
 			takeover: false,
 			watchdog: false,
 			mode: 'relay',
-			cfgctl: {}
+			cfgctl: {},
+			schemaInfo: lastSchema,
+			logRaw: lastLogs
 		};
 
-		try {
-			var dnsctl = JSON.parse(results[7].stdout || '{}') || {};
-			status.takeover = !!dnsctl.takeover;
-			status.watchdog = !!dnsctl.watchdog;
-			status.mode = dnsctl.mode === 'direct' ? 'direct' : 'relay';
-		}
-		catch (e) {}
-
-		try {
-			status.cfgctl = JSON.parse(results[8].stdout || '{}') || {};
-		}
-		catch (e) {
-			status.cfgctl = {};
+		if (heavy) {
+			status.schemaInfo = json(r.schema.stdout, {});
+			status.logRaw = (r.logs && r.logs.stdout) || '';
+			lastSchema = status.schemaInfo;
+			lastLogs = status.logRaw;
 		}
 
-		try {
-			status.schemaInfo = JSON.parse(results[9].stdout || '{}') || {};
-		}
-		catch (e) {
-			status.schemaInfo = {};
-		}
+		var dnsctl = json(r.dnsctl && r.dnsctl.stdout, {});
+		status.takeover = !!dnsctl.takeover;
+		status.watchdog = !!dnsctl.watchdog;
+		status.mode = dnsctl.mode === 'direct' ? 'direct' : 'relay';
+		status.savedAt = dnsctl.saved_at || '';
+		/* dnsctl 的 running 来自 pidof atomdns，比 procd 实例名更可靠 */
+		if (typeof dnsctl.running === 'boolean')
+			status.runningByPid = dnsctl.running;
 
-		status.logRaw = (results[10] && results[10].stdout) || '';
+		status.cfgctl = json(r.cfgctl && r.cfgctl.stdout, {});
 
-		if (results[4]) {
-			try {
-				status.uiVersion = JSON.parse(results[4]).ui_version || '';
-			}
-			catch (e) {}
-		}
+		if (r.manifest)
+			status.uiVersion = json(r.manifest, {}).ui_version || '';
 
-		if (results[5]) {
-			try {
-				var state = JSON.parse(results[5]);
-				if (typeof state.applied_schema === 'number')
-					status.schema = state.applied_schema;
-			}
-			catch (e) {}
+		if (r.state) {
+			var state = json(r.state, {});
+			if (typeof state.applied_schema === 'number')
+				status.schema = state.applied_schema;
 		}
 
-		var instances = ((results[1] || {}).atomdns || {}).instances || {};
+		var instances = ((r.service || {}).atomdns || {}).instances || {};
+		var instance = pickInstance(instances);
 
-		/* 主实例优先；"takeover" 只是一次性脚本实例，不能拿它的 PID 当服务进程 */
-		if (instances.main && instances.main.running) {
+		if (instance) {
 			status.running = true;
-			status.pid = instances.main.pid;
+			status.pid = instance.pid;
 		}
-		else {
-			Object.keys(instances).forEach(function(name) {
-				var instance = instances[name] || {};
-				if (instance.running && name !== 'takeover') {
-					status.running = true;
-					status.pid = instance.pid;
-				}
-			});
-		}
+
+		if (status.runningByPid === false)
+			status.running = false;
 
 		if (!status.running || !status.pid)
 			return status;
@@ -216,7 +264,7 @@ function loadStatus() {
 			if (m)
 				status.threads = parseInt(m[1], 10);
 
-			var uptime = parseFloat(((results[6] || '').trim().split(/\s+/))[0]);
+			var uptime = parseFloat(((r.uptime || '').trim().split(/\s+/))[0]);
 			var ticks = startTicks(proc[1] || '');
 
 			if (!isNaN(uptime) && ticks !== null)
@@ -388,26 +436,49 @@ return view.extend({
 	title: 'AtomDNS 智能 DNS',
 
 	load: function() {
-		return loadStatus();
+		/* 首次进入要带日志与 schema */
+		return loadStatus(true);
 	},
 
 	render: function(initial) {
 		var context = this;
 		var container = E('div', { 'class': 'cbi-map' });
+		var current = initial || null;
+		var tick = 0;
 
 		function refresh() {
-			return loadStatus().then(draw);
+			return loadStatus(false).then(draw);
 		}
 
 		function saveAdvanced() {
-			var port = (document.getElementById('atomdns-adv-port') || {}).value || '';
-			var mode = (document.getElementById('atomdns-adv-mode') || {}).value || '';
-			var socks = (document.getElementById('atomdns-adv-socks') || {}).value || '';
-			var commands = [
-				[ 'set-port', port.trim() ],
-				[ 'set-mode', mode ],
-				[ 'set-socks', socks.trim() ]
-			];
+			var prev = (current && current.cfgctl) || {};
+			var port = String((document.getElementById('atomdns-adv-port') || {}).value || '').trim();
+			var mode = String((document.getElementById('atomdns-adv-mode') || {}).value || '');
+			var socks = String((document.getElementById('atomdns-adv-socks') || {}).value || '').trim();
+			var commands = [];
+
+			/* 只下发真正变化了的项：空端口以前会被当成 set-port "" 发给 configctl，
+			 * 直接 bad port 报错，连带整组设置都保存不了；没变化时也不该重启，
+			 * 重启会打断正在解析的请求。 */
+			if (port && port !== String(prev.port || '')) {
+				if (!/^[0-9]{1,5}$/.test(port)) {
+					ui.addNotification(null, E('p', {}, 'DNS 监听端口必须是数字'), 'error');
+					return Promise.resolve();
+				}
+				commands.push([ 'set-port', port ]);
+			}
+
+			if (mode && mode !== String(prev.mode || ''))
+				commands.push([ 'set-dns-mode', mode ]);
+
+			if (socks !== String(prev.socks || ''))
+				commands.push([ 'set-socks', socks ]);
+
+			if (!commands.length) {
+				ui.addTimeLimitedNotification(null, E('p', {}, '设置没有变化，未重启 AtomDNS'), 2500, 'info');
+				return refresh();
+			}
+
 			var chain = Promise.resolve();
 
 			/* 逐个执行：每次写入后 configctl 都会整体校验，并发会互相看到半成品 */
@@ -429,13 +500,15 @@ return view.extend({
 
 				ui.addTimeLimitedNotification(null, E('p', {}, '已保存并重启 AtomDNS'), 3000, 'info');
 
-				return refresh();
+				return loadStatus(true).then(draw);
 			}).catch(function(err) {
 				ui.addNotification(null, E('p', {}, '保存失败：' + err.message), 'error');
 			});
 		}
 
 		function draw(status) {
+			current = status;
+
 			var scroll = {};
 
 			[ 'service', 'error', 'warn', 'info' ].forEach(function(id) {
@@ -473,6 +546,10 @@ return view.extend({
 						? E('span', {}, '　记录：' + (status.mode === 'direct'
 							? '直连（真实客户端）'
 							: '中继 dnsmasq（127.0.0.1）'))
+						: '',
+					status.takeover && status.savedAt
+						? E('span', { 'style': 'color:#888' },
+							'　原 dnsmasq 配置快照：' + status.savedAt)
 						: ''
 				]),
 				kv('运行时长', fmtUptime(status.uptime)),
@@ -537,7 +614,8 @@ return view.extend({
 			var parsed = parseLogs(status.logRaw);
 			var logs = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '日志'),
-				E('p', {}, '每 5 秒刷新。按来源/级别细分；级别与来源为中文标注，日志正文保持原文。'),
+				E('p', {}, '按来源/级别细分；级别与来源为中文标注，日志正文保持原文。'
+					+ '状态每 5 秒刷新，日志与配置 schema 每 30 秒刷新一次。'),
 				logBlock('service', '接管与服务', parsed.service),
 				logBlock('error', '应用错误', parsed.error),
 				logBlock('warn', '应用警告', parsed.warn),
@@ -579,7 +657,7 @@ return view.extend({
 						'click': ui.createHandlerFn(context, function() {
 							var value = (document.getElementById('atomdns-adv-client') || {}).value;
 
-							return sh(DNSCTL, [ 'set-mode', value ]).then(function(result) {
+							return sh(DNSCTL, [ 'set-client-mode', value ]).then(function(result) {
 								if (result.code !== 0)
 									throw new Error((result.stderr || result.stdout || '切换失败').trim());
 
@@ -642,6 +720,9 @@ return view.extend({
 				E('h3', {}, '说明'),
 				E('p', {}, '服务启动后自动接管：LAN 的 :53 先交给 dnsmasq（本地 DHCP 名字仍可解析），' +
 					'dnsmasq 再转发给 AtomDNS。停止服务或点“取消接管”会还原 dnsmasq 配置并删除接管规则。'),
+				E('p', {}, '接管失败时（进程没起来 / 端口没监听 / nft 建不了规则）会自动还原 dnsmasq，' +
+					'不会把上游留在无人监听的端口上。接管过程中如果自检连续 3 次发现 AtomDNS 端口不通，' +
+					'同样会还原 dnsmasq 并停止接管 —— 修好配置后重新点“立即接管”即可。'),
 				E('p', {}, '与 HomeProxy 搭配时保持 RealIP 模式：国外域名由 AtomDNS 返回真实 IP，' +
 					'实际流量仍由 sing-box 的 TUN/分流规则代理。FakeIP 模式需要本机提供 FakeIP 上游。'),
 				E('p', {}, 'WebUI 与 API 目前没有认证，9099 端口只应暴露在内网。')
@@ -670,7 +751,12 @@ return view.extend({
 			    (active.tagName === 'INPUT' || active.tagName === 'SELECT'))
 				return Promise.resolve();
 
-			return loadStatus().then(draw);
+			/* 状态 5s 轮询；日志与 schema 每 30s 取一次。
+			 * 以前每 5 秒都要跑 11 个外部命令（含 logread 全量 grep 与一次 wget），
+			 * 在低配路由器上是可观测的周期性 CPU 尖峰。 */
+			tick++;
+
+			return loadStatus(tick % HEAVY_EVERY === 1).then(draw);
 		}, 5);
 
 		return container;

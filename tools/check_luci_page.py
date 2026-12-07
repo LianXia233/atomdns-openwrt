@@ -1,4 +1,8 @@
-"""Headless check of the AtomDNS LuCI page, including the advanced panel."""
+"""Headless check of the AtomDNS LuCI page, including the advanced panel.
+
+注意：这里的“高级面板”检查会在真机上取消接管 / 立即接管 / 重启 AtomDNS。
+因此默认只读（读状态、读表格），必须显式 SMOKE_CONFIRM=1 才执行这些写操作。
+"""
 import os
 import sys
 
@@ -48,6 +52,12 @@ def main():
             "mode": page.input_value("#atomdns-adv-mode"),
             "socks": page.input_value("#atomdns-adv-socks"),
         })
+
+        if not os.environ.get("SMOKE_CONFIRM"):
+            print("只读模式结束：未执行接管/取消接管/保存重启（要跑请设 SMOKE_CONFIRM=1）")
+            print("JS_ERRORS:", errors if errors else "none")
+            browser.close()
+            return
 
         print("--- 取消接管 ---")
         page.click("button:has-text('取消接管')")

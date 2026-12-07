@@ -8,6 +8,8 @@
 # 启动成功后接管 DNS（LAN :53 -> dnsmasq -> AtomDNS）；停止时自动还原
 # dnsmasq 配置并删除接管规则，避免停用后 DNS 断掉。
 
+# 这些变量由 /etc/rc.common 读取，本文件内不直接引用
+# shellcheck disable=SC2034
 START=99
 STOP=10
 USE_PROCD=1
@@ -54,10 +56,10 @@ stop_service() {
 	/usr/bin/atomdns-dnsctl restore >/dev/null 2>&1
 }
 
-service_triggers() {
-	procd_add_reload_trigger atomdns
-}
-
+# 本包不用 UCI 配置（设置直接落在 /etc/atomdns 下的 YAML 与标记文件里），
+# 所以这里**不注册** procd_add_reload_trigger —— 没有 /etc/config/atomdns，
+# `uci commit atomdns` 不会产生任何事件，留着只会让人误以为 reload 会自动触发。
+# 需要重载请显式 `/etc/init.d/atomdns reload`（等价于重启并重新接管）。
 reload_service() {
 	stop
 	start

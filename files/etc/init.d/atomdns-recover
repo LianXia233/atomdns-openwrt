@@ -6,6 +6,8 @@
 # dnsmasq. This guard runs late in boot, after dnsmasq, and restores only when
 # AtomDNS will not start by itself (S99atomdns missing).
 
+# 这些变量由 /etc/rc.common 读取，本文件内不直接引用
+# shellcheck disable=SC2034
 START=95
 
 boot() {
