@@ -382,8 +382,12 @@ jobs:
           grep -Eq "version: ${VERSION}-r[0-9]+" /tmp/adbdump.txt \
             || { echo "::error::apk version mismatch, expected ${VERSION}-rN"; exit 1; }
           # 许可证随包：PKG_LICENSE_FILES 缺失会让构建直接失败，这里再确认元数据落对了
-          grep -E '^license:' /tmp/adbdump.txt \
-            || { echo "::error::apk 元数据里没有 license 字段"; exit 1; }
+          # adbdump 的字段带两格缩进，别按 ^license: 匹配（首次 CI 就是这么误报的）
+          grep -Eq '^[[:space:]]*license:[[:space:]]*GPL' /tmp/adbdump.txt || {
+            echo "::error::apk 元数据里没有 GPL license 字段，实际 adbdump："
+            cat /tmp/adbdump.txt
+            exit 1
+          }
           mkdir -p "$GITHUB_WORKSPACE/dist"
           NAME=$(basename "$APK" .apk)
           cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}-${{ matrix.source }}.apk"
