@@ -308,42 +308,49 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd dist
-          # 每个 job 都带自己的 SHA256SUMS，合并后重算一份总的（apk）
-          find . -maxdepth 1 -name 'SHA256SUMS' -delete
-          sha256sum *.apk | sort -k2 | tee SHA256SUMS
+          # 1) 重算总校验和（每个 job 都带自己的 SHA256SUMS，合并后会互相覆盖）
+          find dist -maxdepth 1 -name 'SHA256SUMS' -delete
+          ( cd dist && sha256sum *.apk | sort -k2 > SHA256SUMS )
 
-          # 源包按 arch 去重：同一 arch 的三个发行线是同一份 tar.gz。
-          # 只保留每个源包自身 sha256 与之一致的副本，删掉其余重复文件。
-          mkdir -p /tmp/srcpick
-          for meta in *.tar.gz.sha256; do
-            [ -f "$meta" ] || continue
+          # 2) 源包按 arch 去重：同一 arch 的三条发行线是同一份 tar.gz。
+          #    只保留内容与自带 sha256 一致的副本。
+          shopt -s nullglob
+          rm -rf /tmp/srcpick && mkdir -p /tmp/srcpick
+          for meta in dist/*.tar.gz.sha256; do
             expected=$(cut -d' ' -f1 "$meta")
             name=$(cut -d' ' -f2 "$meta")
-            if [ "$(sha256sum "$name" | cut -d' ' -f1)" = "$expected" ]; then
-              cp -n "$name" /tmp/srcpick/ 2>/dev/null || true
+            if [ -f "dist/$name" ] && [ "$(sha256sum "dist/$name" | cut -d' ' -f1)" = "$expected" ]; then
+              cp -n "dist/$name" /tmp/srcpick/ || true
             fi
           done
-          rm -f ./*.tar.gz ./*.tar.gz.sha256
-          cp /tmp/srcpick/*.tar.gz ./
+          rm -f dist/*.tar.gz dist/*.tar.gz.sha256
+          if ! compgen -G '/tmp/srcpick/*.tar.gz' ; then
+            echo "::warning::没有通过校验的源包可发布"
+          else
+            cp /tmp/srcpick/*.tar.gz dist/
+          fi
+          ( cd dist && sha256sum *.tar.gz | sort -k2 > SOURCE_SHA256SUMS )
 
-          # 源包单独一份校验和，供本地下载后作为 PKG_HASH 使用。
-          sha256sum ./*.tar.gz | sort -k2 | tee SOURCE_SHA256SUMS
+          # 3) 断言数量，再发布
+          APKS=( "$PWD"/dist/*.apk )
+          TARBALLS=( "$PWD"/dist/*.tar.gz )
+          echo "apk: ${#APKS[@]} 个，源包: ${#TARBALLS[@]} 个"
+          [ "${#APKS[@]}" -ge 1 ] || { echo "::error::dist/ 里没有 apk"; exit 1; }
+          ASSETS=( "${APKS[@]}" "$PWD/dist/SHA256SUMS" )
+          [ "${#TARBALLS[@]}" -ge 1 ] && ASSETS+=( "${TARBALLS[@]}" "$PWD/dist/SOURCE_SHA256SUMS" )
 
+          # 绝对路径 + 已经在仓库根目录，glob 不再依赖 cwd（这里曾经因为
+          # 在 cd dist 之后构造数组而把字面量 'dist/*.apk' 传给 gh，导致发布失败）
           TAG="${{ needs.prepare.outputs.tag }}"
-          ASSETS=(dist/*.apk dist/SHA256SUMS)
-          shopt -s nullglob
-          SRC=(dist/*.tar.gz dist/SOURCE_SHA256SUMS)
-          shopt -u nullglob
-          ASSETS+=("${SRC[@]}")
-          cd "$GITHUB_WORKSPACE"
           NOTES="docs/release-${TAG}.md"
           [ -f "$NOTES" ] || NOTES="docs/release-notes.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "::warning::缺少 $NOTES（可用 docs/release-<tag>.md 或 docs/release-notes.md），将使用自动生成的说明"
+          fi
+          cd "$GITHUB_WORKSPACE"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            if [ -f "$NOTES" ]; then
-              gh release edit "$TAG" --notes-file "$NOTES"
-            fi
+            [ -f "$NOTES" ] && gh release edit "$TAG" --notes-file "$NOTES"
           elif [ -f "$NOTES" ]; then
             gh release create "$TAG" "${ASSETS[@]}" \
               --title "AtomDNS for OpenWrt ${TAG}" \
@@ -356,4 +363,11 @@ jobs:
               --target "${GITHUB_SHA}"
           fi
           gh release view "$TAG" --json url,assets \
-            --jq '{url: .url, assets: [.assets[].name]}'
+            --jq '{url: .url, assets: [.assets[].name]}' | tee /tmp/release.json
+          {
+            echo "### 发布结果"
+            echo
+            echo '```'
+            cat /tmp/release.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
