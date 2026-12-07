@@ -222,17 +222,43 @@ make PKG_VERSION=1.0.0 ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/comp
 
 ## 🗂 仓库结构
 
-| 路径 | 职责 |
-| --- | --- |
-| [`Makefile`](Makefile) | OpenWrt 包定义（`LuCI -> Applications`、单 apk 安装、`postinst`/`prerm`、`conffiles`、许可证） |
-| [`build-bundle.sh`](build-bundle.sh) | 组装可复现源包（ELF 架构检查、配置注入、SRS 规则更新、固定 `SOURCE_DATE_EPOCH`） |
-| [`files/`](files) | 设备端运行时文件树（`etc/init.d/`、`usr/bin/`、`etc/apk/protected_paths.d/`） |
-| [`luci-app-atomdns/`](luci-app-atomdns) | 标准 LuCI 插件目录（`htdocs/luci-static/resources/view/atomdns/overview.js`、`root/usr/share/{luci/menu.d,rpcd/acl.d}/luci-app-atomdns.json`） |
-| [`config-extra/`](config-extra) | 构建期追加的直连白名单（`whitelist.txt`） |
-| [`scripts/`](scripts) | 构建期配置注入与规则更新脚本（`patch-config.py`、`update-rules.py`） |
-| [`tools/`](tools) | 结构自检与调试工具（`check_pkg_structure.py`、`check_luci_page.py`、`sftp_put.py`） |
-| [`.github/`](.github) | CI 工作流（`workflows/build.yml`）与平台矩阵（`matrix.json`） |
-| [`docs/`](docs) | GitHub Pages 介绍页与 Release 说明模板 |
+```text
+atomdns-openwrt/
+├── .github/
+│   ├── matrix.json                                     # 平台架构 × 发行线构建矩阵
+│   └── workflows/build.yml                             # CI：lint → prepare → binary → package → release
+├── config-extra/
+│   └── whitelist.txt                                   # 构建期追加的直连域名白名单
+├── docs/
+│   ├── index.html                                      # GitHub Pages 介绍页（含 assets/tailwind.css）
+│   ├── release-notes.md                                # Release 说明默认模板
+│   └── release-v1.0.0.md                               # v1.0.0 Release 说明
+├── files/
+│   ├── etc/
+│   │   ├── apk/protected_paths.d/atomdns.list          # apk 升级保护路径清单
+│   │   └── init.d/
+│   │       ├── atomdns                                 # procd 主服务脚本
+│   │       └── atomdns-recover                         # 开机 DNS 还原守卫
+│   └── usr/bin/
+│       ├── atomdns-configctl                           # 配置读写、校验回滚与日志查询脚本
+│       └── atomdns-dnsctl                              # DNS 接管、还原与保活脚本
+├── luci-app-atomdns/
+│   ├── htdocs/luci-static/resources/view/atomdns/
+│   │   └── overview.js                                 # LuCI 纯 JS 管理视图
+│   └── root/usr/share/
+│       ├── luci/menu.d/luci-app-atomdns.json           # LuCI 菜单注册（admin/services/atomdns）
+│       └── rpcd/acl.d/luci-app-atomdns.json            # rpcd 读写与执行权限声明
+├── scripts/
+│   ├── patch-config.py                                 # 注入腾讯 DoH/DoT 与直连白名单
+│   └── update-rules.py                                 # 拉取并校验最新 SRS 分流规则
+├── tools/
+│   ├── check_luci_page.py                              # Playwright LuCI 页面校验工具
+│   ├── check_pkg_structure.py                          # 打包结构与一致性自检脚本（CI lint）
+│   └── sftp_put.py                                     # 调试用 SFTP 上传工具
+├── build-bundle.sh                                     # 组装可复现源包（.tar.gz）
+├── LICENSE                                             # GPL-3.0 许可证
+└── Makefile                                            # OpenWrt 单 apk 包定义（LuCI -> Applications）
+```
 
 > [!CAUTION]
 > **安全与使用提示**：
