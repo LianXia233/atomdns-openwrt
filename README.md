@@ -38,11 +38,11 @@
 | 🧩 | **单包安装** | 一个 `.apk` 内含程序、配置、LuCI、接管脚本，无额外依赖 |
 | 🔀 | **DNS 自动接管** | 启动即把 LAN 的 `:53` 交给 dnsmasq，再转发到 AtomDNS `:5335` |
 | ↩️ | **可逆恢复** | 停止服务自动还原 dnsmasq 配置并删除接管规则，断网风险为零 |
-| 🛡 | **失败安全** | 进程/端口没起来时不接管，保持原 DNS 不变 |
+| 🛡 | **失败安全** | 进程/端口没起来就不接管；接管中途失败会自动还原 dnsmasq，不会把上游留在无人监听的端口 |
 | 🖥 | **LuCI 控制台** | 状态、PID、内存、版本、接管开关、端口/模式/SOCKS 高级设置 |
 | 📜 | **内置日志** | 中文标注 + 按来源/级别细分，不跳转系统日志页 |
 | 🚀 | **代理友好** | 默认 RealIP，国外 DoH 经 HomeProxy/sing-box 的 TUN 自动代理 |
-| 🔁 | **开机守卫** | 禁用自启后重启，也会自动还原 dnsmasq，不会留下坏配置 |
+| 🔁 | **开机守卫** | 禁用自启后重启会自动还原 dnsmasq；端口连续 3 次自检不通也会自动退回原配置 |
 | 🛡 | **接管保活** | 每 30s 自检 nft 链与 dnsmasq 上游，被 HomeProxy/fw4 重置时自动恢复 |
 | 🧑‍💻 | **真实客户端** | 可切 `direct` 模式让审计/日志显示 LAN 真实源 IP |
 | 🧬 | **构建注入** | CI 自动更新 SRS 规则、注入腾讯 DoH/DoT 与直连白名单 |
@@ -158,7 +158,13 @@ LAN 客户端 ──:53──▶ dnsmasq（本地 DHCP 名字）
 - **操作**：启动 / 停止 / 重启 / 停止并禁用自启 / 打开 WebUI；
 - **高级设置**：立即接管、取消接管、DNS 端口、RealIP/FakeIP、SOCKS5、保存并重启。
 
-> 保存配置时先备份、写后跑 `atomdns check` 校验，失败自动回滚；并发保存已串行化。
+> 保存配置时先备份、写后跑 `atomdns check` 整体校验，失败自动回滚；多项设置串行下发
+> （避免并发写入互相看到半成品）。只下发**真正变化了的项**：端口留空不会再报 `bad port`，
+> 三项都没改动时直接提示“设置没有变化”，不会白白重启一次 AtomDNS（重启会打断正在进行的解析）。
+>
+> 页面运行在同一个 apk 里（有意不做 `luci-app-atomdns` 拆分，见「注意事项」）：
+> `menu.d` / `acl.d` / JS 视图都由 `atomdns` 包安装，`postinst` 与 `prerm` 对称清理
+> `/tmp/luci-modulecache`、`/tmp/luci-indexcache*` 并 `HUP rpcd`，卸载后不会留下幽灵菜单。
 
 ## 🧬 构建时默认注入
 
@@ -182,12 +188,26 @@ LAN 客户端 ──:53──▶ dnsmasq（本地 DHCP 名字）
 
 服务启动后会运行一个 procd `watchdog` 实例，每 **30 秒**自检：
 
-- `inet atomdns` 接管链是否存在、`redirect` 目标是否与当前模式一致；
-- dnsmasq 是否仍为 `noresolv=1` 且唯一上游 `127.0.0.1#5335`。
+- `inet atomdns` 接管链里带 `comment "atomdns-lan-dns"` 的规则是否存在、
+  `redirect` 目标是否已随「客户端记录」模式变化而过期（按 comment 精确认领取自己的规则，
+  不会误认别人塞进 `prerouting` 的转发）；
+- dnsmasq 是否仍为 `noresolv=1` 且唯一上游 `127.0.0.1#5335`；
+- AtomDNS 端口是否真的在监听（优先用 `ss`，没有 `ss` 时回退 `netstat`）。
 
 被 HomeProxy / fw4 / 手工改动重置时自动修回，并写一条 `保活：…` 日志。
 只有 `/etc/atomdns/takeover.wanted` 存在（当前处于“已接管”意图）时才动手；
-点“取消接管”后不会自己抢回来。LuCI 页面 5 秒轮询并显示保活状态。
+点“取消接管”后不会自己抢回来。LuCI 页面状态 5 秒轮询、日志 30 秒轮询。
+
+**两道兜底（都不会静默）**：
+
+- `dnsctl apply` 的任何一步失败（进程没起来 / 找不到端口 / 端口没监听 / nft 建规则失败）
+  都会调用 `restore_dnsmasq` 还原并删掉 `takeover.wanted`。这一步很关键：dnsmasq 的
+  `noresolv=1` + 单上游写在 overlay 里，而 nft 表是运行时的——重启后 nft 没了、
+  dnsmasq 还指着 `127.0.0.1#5335`，若 AtomDNS 这次起不来就是全网 DNS 黑洞。
+- 保活自检若**连续 3 次**发现“进程在但端口不通”，同样还原 dnsmasq 并撤掉接管意图。
+  修好配置后在 LuCI 里重新点“立即接管”即可。
+- 还原前会比对 dnsmasq 当前上游与快照/接管值，若期间被别的程序改过，会打印一条
+  `注意: dnsmasq 上游已被其它程序改为 …` 到日志（`logread` 可见），说明还原的是接管前的值。
 
 ## 🧑‍💻 客户端记录
 
@@ -215,30 +235,42 @@ AtomDNS 的客户端身份只取 socket 源地址（不会从 ECS/审计头推�
 
 `.github/workflows/build.yml` 在 **tag `v*`** 或手动触发时运行，共四个 job：
 
-1. **prepare**：解析版本号，并按「平台 × SDK」生成打包矩阵
-   （`x86_64` / `aarch64_cortex-a53` / `aarch64_generic` ×
+0. **lint**：`sh -n` + `shellcheck` + `py_compile` + `node --check` + JSON/YAML 解析 +
+   `tools/check_pkg_structure.py`（安装清单 ↔ LuCI 触点 ↔ ACL ↔ 子命令的一致性断言）；
+1. **prepare**：从 `.github/matrix.json` 展开「平台 × 发行线」矩阵，解析版本号与
+   `PKG_RELEASE`（`x86_64` / `aarch64_cortex-a53` / `aarch64_generic` ×
    `openwrt-25.12` / `openwrt-snapshot` / `immortalwrt-25.12`，共 9 个包）；
 2. **binary**：amd64 与 arm64 各编一次静态 musl 二进制（rustup `1.96.0` +
    `cargo-zigbuild`，按 tag 浅克隆并校验上游提交哈希），作为 artifact 复用，避免每个平台重复编译；
-3. **package**：每个矩阵项下载对应 SDK，`build-bundle.sh` 组装源包，
-   用 `make ATOMDNS_ARCH=<arch> PKG_HASH=<源包 sha256> package/atomdns/compile` 打包，
-   校验 apk 的 `arch` 与 `version` 后上传；
+3. **package**：每个矩阵项下载对应 SDK（**并校验同目录 `sha256sums`**），
+   `build-bundle.sh` 组装源包（含 ELF 架构校验），用
+   `make PKG_VERSION=<x.y.z> PKG_RELEASE=<N> ATOMDNS_ARCH=<arch> PKG_HASH=<源包 sha256> package/atomdns/compile`
+   打包，校验 apk 的 `arch` / `version` / `license` 后上传；
 4. **release**：tag 构建或 `publish=true` 时汇总全部 apk，重算总 `SHA256SUMS`，
    `gh release create` / 已存在则 `gh release upload --clobber`，并把
    `docs/release-<tag>.md` 同步为 Release 说明。
 
-所有 SDK 均按目录实时解析文件名（`openwrt-sdk-*` / `immortalwrt-sdk-*`），
-发行版小版本升级只需改 `OPENWRT_RELEASE` / `IMMORTALWRT_RELEASE` 两个变量。
+所有 SDK 均按目录实时解析文件名（`openwrt-sdk-*` / `immortalwrt-sdk-*`）并核对
+`sha256sums`，发行版小版本升级只需同步 `build.yml` 里的
+`OPENWRT_RELEASE` / `IMMORTALWRT_RELEASE` 与两条 `*_SDK_BASE`。
 
 #### 维护：加平台 / 加发行线
 
-矩阵定义在 `prepare` 步骤的内联 Python 里，不需要改别处：
+平台清单在 **`.github/matrix.json`**（唯一事实来源，`build.yml` 不再内联 arch 名单）：
 
-- **加一个包架构**：在 `platforms` 列表追加一行
-  `dict(arch=..., board=..., subtarget=..., binary="amd64"|"arm64", rust=...)`，
-  `arch` 必须等于该 SDK 的 `packages/index.json` 里的 `architecture`；
-- **加一条发行线**：在 `sources` 列表追加一项 `dict(source=..., sdk_base=...)`；
-- 新架构若需要新的 CPU 架构二进制，再到 `binary` job 的 matrix 补一项 Rust target。
+- **加一个包架构**：在 `platform` 追加一项
+  `{"arch": ..., "board": ..., "subtarget": ..., "binary": "amd64"|"arm64", "rust": ...}`，
+  `arch` 必须等于该 SDK 包索引里的 architecture 名；同一 `binary` 可被多个 arch 复用
+  （例如 arm64 二进制同时打给 `aarch64_cortex-a72` / `aarch64_cortex-a76`，文件里已带样例，
+  把 `enabled` 改成 `true` 即可启用）；
+- **加一条发行线**：在 `distro` 追加 `{"source": ..., "sdk_base_env": ...}`，
+  并在 `build.yml` 的 `env:` 里定义该变量；
+- 新 CPU 架构（mips / armv7）还要在 `binary` job 的 matrix 与 `rust_target` 里补 Rust target
+  （上游 v0.7.1 已经发布 `atomdns-linux-armv7.tar.gz`，armv7 只需要加一个 musleabihf target）。
+- 文件里预置了未启用的 `aarch64_cortex-a72` / `_a76`（树莓派 4 / 5，SDK 目录
+  `targets/bcm27xx/bcm2711`、`bcm2712` 已核实存在，与 a53 共用同一份 arm64 二进制）；
+  改成 `enabled: true` 前先跑一次 `workflow_dispatch`，确认该 SDK 打出的 apk arch 确实是这个名字。
+  启用后 Release 资产从 9 个变 15 个，需同步下方「📦 发布」的命名说明与注意事项第 8 条。
 
 ### 本地
 
@@ -273,11 +305,15 @@ procd 脚本与 LuCI 页面。获取方式：
 mkdir -p <sdk>/package/atomdns && cp Makefile <sdk>/package/atomdns/
 cp dist/atomdns-openwrt-1.0.0-x86_64.tar.gz <sdk>/dl/   # 用方式 B 时把下载的包放这里
 cd <sdk> && make defconfig
-# Makefile 的 PKG_HASH 默认是 skip（跳过校验），本地开箱即用；
-# 需要强校验时从命令行传入真实 sha256（该架构源包的哈希）即可，无需改 Makefile：
-HASH=$(sha256sum atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d' ' -f1)
-make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
+# PKG_HASH 按架构查表（Makefile 里的 PKG_HASH.<arch>，留空则退化为 skip 并打印提示）；
+# 命令行传入真实 sha256 时无需改 Makefile：
+HASH=$(sha256sum dist/atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d' ' -f1)
+make PKG_VERSION=1.0.0 ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 ```
+
+产物在 `<sdk>/bin/packages/<arch>/base/atomdns-<version>-r<release>.apk`。
+`PKG_VERSION` / `PKG_RELEASE` 都用 `?=` 声明，所以命令行（或 CI）可以直接覆盖；
+**打新版本时务必传 `PKG_VERSION`**，否则源包名会按 Makefile 的缺省值拼，找不到源包。
 
 产物在 `<sdk>/bin/packages/<arch>/base/atomdns-<version>-r<release>.apk`。
 
@@ -295,15 +331,17 @@ make ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 | --- | --- |
 | `atomdns-1.0.0-r3-<arch>-<发行线>.apk` | 单包（程序 + 配置 + LuCI + 接管脚本），共 9 个 |
 | `SHA256SUMS` | 全部 apk 的校验和 |
-| `atomdns-openwrt-1.0.0-<arch>.tar.gz` | 打包用源包，每个架构一份（跨发行线共用），可直接放进 SDK 的 `dl/` |
+| `atomdns-openwrt-1.0.0-<arch>.tar.gz` | 打包用源包，每个架构一份（跨发行线共用），可直接放进 SDK 的 `dl/`；由 CI 的 release 步骤发布 |
 | `SOURCE_SHA256SUMS` | 全部源包的校验和，下载后可用它核对并作为 `PKG_HASH` 传入 |
 
 命名规则：`<arch>` ∈ `x86_64` / `aarch64_cortex-a53` / `aarch64_generic`，
 `<发行线>` ∈ `openwrt-25.12` / `openwrt-snapshot` / `immortalwrt-25.12`。
 
-Release 只保留 r3 多架构资产（旧的单架构 `r1` 已移除）；每个 apk 的 `arch` 与 `version`
-均由 CI 用 `apk adbdump` 断言后才上传。源包按内容哈希去重（同一 arch 的三条发行线是同一份
-tar.gz），单独用 `SOURCE_SHA256SUMS` 列出。
+Release 只保留最新 rN 的多架构资产（旧的单架构 `r1` 已移除）；每个 apk 的 `arch`、
+`version` 与 `license` 均由 CI 用 `apk adbdump` 断言后才上传。源包按内容哈希去重
+（同一 arch 的三条发行线是同一份 tar.gz），单独用 `SOURCE_SHA256SUMS` 列出。
+若某个 tag 的 Release 里看不到源包，说明那次 release 步骤没跑成（历史 v1.0.0 就是这样），
+请改用「方式 A」本地组装。
 
 版本策略：`vX.Y.Z` 为打包发布版本；内置 AtomDNS 程序版本由
 `ATOMDNS_BUILD_VERSION` 注入，WebUI 清单同步为该版本。上游源码固定为 `v0.7.1`
@@ -315,10 +353,16 @@ tar.gz），单独用 `SOURCE_SHA256SUMS` 列出。
 2. **WebUI/API 无认证**：9099 只应暴露在内网。
 3. **端口 5335**：5353 通常被 avahi/mDNS 占用；改端口请用 LuCI 高级设置。
 4. `/etc/atomdns/` 在 apk 保护路径内，升级时新默认值会落成 `*.apk-new`，旧配置保留。
+   （`conffiles` 另名单独保护三个 YAML；`procd` 不使用 UCI 配置，`reload` 就是 stop+start，不会由 `uci commit atomdns` 自动触发。）
 5. 在线自更新只支持 x86_64；x86_64 以外的设备升级统一走 apk。
-6. SDK 按目录实时解析文件名；仅打 OpenWrt 25.12.6、OpenWrt SNAPSHOT、ImmortalWrt 25.12.2 三条发行线。
-7. 只提供 `x86_64` / `aarch64_cortex-a53` / `aarch64_generic` 三个包架构；
-   Raspberry Pi 4/5 等 `aarch64_cortex-a72` / `aarch64_cortex-a76` 平台暂未覆盖。
+6. SDK 按目录实时解析文件名，并核对同目录 `sha256sums` 后才解包使用；仅打 OpenWrt 25.12.6、
+   OpenWrt SNAPSHOT、ImmortalWrt 25.12.2 三条发行线（升小版本只需改 `build.yml` 的 env）。
+7. **LuCI 视图与菜单文案目前只有中文**（`overview.js` 里直接写死字符串，未走 `_()` +
+   `po/zh_hans/atomdns.po`）。这是有意选择：本项目定位为中文用户的家用路由器面板，
+   不做多语言。要提交进 `luci` feed 或被非中文用户使用前，需要先把可译文本抽出来；
+8. 只提供 `x86_64` / `aarch64_cortex-a53` / `aarch64_generic` 三个包架构；
+   Raspberry Pi 4/5 对应 `aarch64_cortex-a72` / `aarch64_cortex-a76`，二进制是同一份，
+   矩阵项已预置但默认关闭（见「维护：加平台 / 加发行线」）。
 
 ## 📄 许可与上游
 
@@ -330,14 +374,13 @@ AtomDNS 本体版权归 [jasonxtt/atomdns](https://github.com/jasonxtt/atomdns)�
 
 | 路径 | 职责 |
 | --- | --- |
-| `Makefile` | OpenWrt 包定义（SECTION/CATEGORY/SUBMENU、安装脚本）；拷到 SDK 的 `package/atomdns/` 即可。`PKG_HASH` 默认 `skip`，命令行可覆盖 |
+| `Makefile` | OpenWrt 包定义（SECTION/CATEGORY/SUBMENU、安装段、postinst/prerm、conffiles）；拷到 SDK 的 `package/atomdns/` 即可。`PKG_VERSION` / `PKG_RELEASE` / `PKG_HASH.<arch>` 都可命令行覆盖 |
+| `.github/matrix.json` | 包架构 × 目标平台 × 发行线的矩阵清单（唯一事实来源，含未启用的 a72/a76 样例） |
 | `build-bundle.sh` | 把静态二进制 + 默认配置 + procd/LuCI 组装成 `atomdns-openwrt-<ver>-<arch>.tar.gz` 源包，固定 mtime 保证可复现 |
 | `config-extra/` | 构建时追加的直连白名单（`whitelist.txt`）等额外配置 |
-| `files/` | 随包安装到设备的运行时脚本：procd 服务（`atomdns.init`）、开机恢复（`atomdns-recover.init`）、DNS 接管/配置工具（`atomdns-dnsctl`、`atomdns-configctl`）、apk 保护路径清单 |
-| `luci/htdocs/` | LuCI 纯 JS 视图 `view/atomdns/overview.js`（状态、日志、高级设置） |
-| `luci/root/` | LuCI 菜单 `usr/share/luci/menu.d/luci-app-atomdns.json`（路径 `admin/services/atomdns`）与 rpcd ACL `usr/share/rpcd/acl.d/luci-app-atomdns.json` |
+| `files/` | **按设备安装路径镜像**的运行时文件树：`files/etc/init.d/atomdns`（procd 服务）、`files/etc/init.d/atomdns-recover`（开机守卫）、`files/usr/bin/atomdns-dnsctl`（接管/保活）、`files/usr/bin/atomdns-configctl`（读写高级设置）、`files/etc/apk/protected_paths.d/atomdns.list`、`files/www/…`（LuCI JS 视图）、`files/usr/share/luci/menu.d/…`、`files/usr/share/rpcd/acl.d/…`。Makefile 的安装段就是逐目录 cp |
 | `scripts/` | 构建期配置注入脚本：`patch-config.py`（注入腾讯 DoH、白名单）、`update-rules.py`（在线更新 SRS 分流规则）；由 `build-bundle.sh` 调用 |
-| `tools/` | 开发/真机调试工具：`check_luci_page.py`（Playwright 无头校验 LuCI 页面）、`sftp_put.py`（SFTP 上传单个文件）。不参与构建 |
+| `tools/` | 开发与调试工具：`check_pkg_structure.py`（打包结构自检，进 CI lint job）、`check_luci_page.py`（Playwright 无头校验；默认只读，设 `SMOKE_CONFIRM=1` 才会在真机上做取消接管/保存重启）、`sftp_put.py`（SFTP 上传，校验 known_hosts）。不参与构建 |
 | `.github/workflows/build.yml` | CI：编静态二进制 → 各 SDK 打包 apk → 随 Release 发布 apk 与源包 |
 | `docs/` | GitHub Pages 介绍页与 Release 说明（`release-<tag>.md`） |
 
