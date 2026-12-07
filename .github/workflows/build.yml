@@ -118,11 +118,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            V="${{ inputs.version }}"
-          else
-            V="${GITHUB_REF_NAME}"
-          fi
+          # 三类事件都要给出版本号：
+          # - tag push 用 ref 名；workflow_dispatch 用输入；
+          # - pull_request 的 GITHUB_REF_NAME 是 “<n>/merge”，不是版本号，
+          #   这里退回 Makefile 的 PKG_VERSION 缺省值，只做构建演练
+          #   （release job 的 if 条件本来就不会在 PR 上触发发布）。
+          case "${GITHUB_EVENT_NAME}" in
+            workflow_dispatch) V="${{ inputs.version }}" ;;
+            pull_request)
+              V="v$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile)"
+              echo "PR 构建演练：版本取 Makefile 缺省 ${V}" ;;
+            *) V="${GITHUB_REF_NAME}" ;;
+          esac
           case "$V" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "version must look like vX.Y.Z (got '$V')" >&2; exit 1 ;;
