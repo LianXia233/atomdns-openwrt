@@ -93,17 +93,16 @@ if [ -f "$MANIFEST" ]; then
 	}
 fi
 
+# 运行时脚本 + LuCI 页面（files/ 目录已按设备安装路径镜像，整目录带上）
 cp -a "$HERE/files/." "$TMP/$NAME/files/"
-chmod 0755 "$TMP/$NAME/files/atomdns.init" \
-	"$TMP/$NAME/files/atomdns-recover.init" \
-	"$TMP/$NAME/files/atomdns-dnsctl" \
-	"$TMP/$NAME/files/atomdns-configctl"
-chmod 0644 "$TMP/$NAME/files/protected_paths.list"
-
-# LuCI 页面与主程序同一个包：/www 下的 JS 视图 + menu.d + rpcd ACL。
-mkdir -p "$TMP/$NAME/luci"
-cp -a "$HERE/luci/htdocs" "$TMP/$NAME/luci/htdocs"
-cp -a "$HERE/luci/root" "$TMP/$NAME/luci/root"
+chmod 0755 "$TMP/$NAME/files/etc/init.d/atomdns" \
+	"$TMP/$NAME/files/etc/init.d/atomdns-recover" \
+	"$TMP/$NAME/files/usr/bin/atomdns-dnsctl" \
+	"$TMP/$NAME/files/usr/bin/atomdns-configctl"
+chmod 0644 "$TMP/$NAME/files/etc/apk/protected_paths.d/atomdns.list" \
+	"$TMP/$NAME/files/usr/share/luci/menu.d/luci-app-atomdns.json" \
+	"$TMP/$NAME/files/usr/share/rpcd/acl.d/luci-app-atomdns.json" \
+	"$TMP/$NAME/files/www/luci-static/resources/view/atomdns/overview.js"
 
 # 固定 mtime，保证同样的输入得到同样的包（便于核对 PKG_HASH）。
 find "$TMP/$NAME" -exec touch -h -d '2026-11-10 00:00:00 UTC' {} +

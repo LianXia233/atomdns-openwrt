@@ -67,25 +67,25 @@ define Package/atomdns/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/atomdns $(1)/usr/bin/atomdns
 	$(INSTALL_DIR) $(1)/etc/init.d
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/atomdns.init $(1)/etc/init.d/atomdns
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/atomdns-recover.init $(1)/etc/init.d/atomdns-recover
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/atomdns-dnsctl $(1)/usr/bin/atomdns-dnsctl
-	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/atomdns-configctl $(1)/usr/bin/atomdns-configctl
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/init.d/atomdns $(1)/etc/init.d/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/etc/init.d/atomdns-recover $(1)/etc/init.d/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-dnsctl $(1)/usr/bin/
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/files/usr/bin/atomdns-configctl $(1)/usr/bin/
+	# apk 升级时保留用户对 /etc/atomdns 的修改（新默认值落成 *.apk-new）
 	$(INSTALL_DIR) $(1)/etc/apk/protected_paths.d
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/protected_paths.list $(1)/etc/apk/protected_paths.d/atomdns.list
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/files/etc/apk/protected_paths.d/atomdns.list \
+		$(1)/etc/apk/protected_paths.d/
 	$(INSTALL_DIR) $(1)/etc/atomdns
 	$(CP) $(PKG_BUILD_DIR)/config/. $(1)/etc/atomdns/
 	$(INSTALL_DIR) $(1)/etc/atomdns/cache $(1)/etc/atomdns/gen
-	# 同一个包内置 LuCI 页面（纯 JS 视图，无 Lua CBI）
+	# LuCI 前端与主程序同一个包（方案 B：不拆 luci-app-atomdns）。
+	# files/ 已按设备路径镜像，这里整目录拷，不再逐文件写路径。
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/atomdns
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/luci/htdocs/luci-static/resources/view/atomdns/overview.js \
-		$(1)/www/luci-static/resources/view/atomdns/overview.js
+	$(CP) $(PKG_BUILD_DIR)/files/www/. $(1)/www/
 	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/luci/root/usr/share/luci/menu.d/luci-app-atomdns.json \
-		$(1)/usr/share/luci/menu.d/luci-app-atomdns.json
+	$(CP) $(PKG_BUILD_DIR)/files/usr/share/luci/. $(1)/usr/share/luci/
 	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
-	$(INSTALL_DATA) $(PKG_BUILD_DIR)/luci/root/usr/share/rpcd/acl.d/luci-app-atomdns.json \
-		$(1)/usr/share/rpcd/acl.d/luci-app-atomdns.json
+	$(CP) $(PKG_BUILD_DIR)/files/usr/share/rpcd/. $(1)/usr/share/rpcd/
 endef
 
 define Package/atomdns/conffiles
