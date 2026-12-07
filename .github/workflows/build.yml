@@ -335,12 +335,21 @@ jobs:
           FILE=$(printf '%s\n' "$PAGE" \
             | grep -oE '[a-z0-9._-]*sdk-[^"<>]+\.tar\.zst' | sort -u | head -n1)
           [ -n "$FILE" ] || { echo "::error::no SDK in $DIR"; exit 1; }
-          # 执行第三方 tarball 里的构建脚本前先校验哈希（同目录就有 sha256sums）
+          # 执行第三方 tarball 里的构建脚本前先校验哈希。
+          # 注意 sha256sums 的行格式是 “<hash> *<file>”（二进制模式前缀是星号，不是空格），
+          # 且不能直接喂 sha256sum -c：它会按 CWD 去找文件，必须在下载之后比对本地文件。
           curl -fsSL --retry 5 --retry-all-errors -o /tmp/sha256sums "$DIR/sha256sums"
-          grep -F "  $FILE" /tmp/sha256sums | sha256sum -c - \
-            || { echo "::error::SDK checksum mismatch for $FILE"; exit 1; }
-          echo "SDK: $DIR/$FILE (sha256 verified)"
           curl -fsSL --retry 5 --retry-all-errors -o /tmp/sdk.tar.zst "$DIR/$FILE"
+          EXPECT=$(awk -v f="$FILE" '{ p = $2; sub(/^\*/, "", p); if (p == f) { print $1; exit } }' /tmp/sha256sums)
+          [ -n "$EXPECT" ] || { echo "::error::sha256sums 里找不到 $FILE"; exit 1; }
+          ACTUAL=$(sha256sum /tmp/sdk.tar.zst | cut -d' ' -f1)
+          [ "$EXPECT" = "$ACTUAL" ] || {
+            echo "::error::SDK checksum mismatch for $FILE"
+            echo "  expected: $EXPECT"
+            echo "  actual:   $ACTUAL"
+            exit 1
+          }
+          echo "SDK: $DIR/$FILE (sha256 verified)"
           mkdir -p /tmp/sdk
           tar --zstd -xf /tmp/sdk.tar.zst -C /tmp/sdk --strip-components=1
           test -x /tmp/sdk/scripts/feeds
