@@ -202,7 +202,7 @@ HASH=$(sha256sum dl/atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d' ' -f1)
 make PKG_VERSION=1.0.0 ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
 ```
 
-编译产物位于 `<sdk>/bin/packages/<arch>/base/atomdns-*.apk`。
+编译产物位于 `<sdk>/bin/packages/<arch>/*/atomdns-*.apk`。
 
 ### 3. 从源码编译上游二进制（可选）
 

@@ -72,9 +72,9 @@ PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
 include $(INCLUDE_DIR)/package.mk
 
 define Package/atomdns
-  SECTION:=net
-  CATEGORY:=Network
-  SUBMENU:=DNS
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
   TITLE:=MosDNS-compatible DNS splitter and cache (Rust, static)
   URL:=https://github.com/jasonxtt/atomdns
   # DoH / DoT 上游与在线规则下载要走系统根证书（程序用 rustls-native-certs）。

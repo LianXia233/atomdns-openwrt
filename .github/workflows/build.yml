@@ -315,7 +315,7 @@ jobs:
         run: |
           set -euo pipefail
           ls -l out
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/config_rust.zip \
+          curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors -o /tmp/config_rust.zip \
             "https://github.com/jasonxtt/atomdns/releases/download/${UPSTREAM_TAG}/config_rust.zip"
           echo "${CONFIG_ZIP_SHA256}  /tmp/config_rust.zip" | sha256sum -c -
           ./build-bundle.sh "out/atomdns-linux-${{ matrix.binary }}.tar.gz" /tmp/config_rust.zip dist
@@ -345,8 +345,8 @@ jobs:
           # 执行第三方 tarball 里的构建脚本前先校验哈希。
           # 注意 sha256sums 的行格式是 “<hash> *<file>”（二进制模式前缀是星号，不是空格），
           # 且不能直接喂 sha256sum -c：它会按 CWD 去找文件，必须在下载之后比对本地文件。
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/sha256sums "$DIR/sha256sums"
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/sdk.tar.zst "$DIR/$FILE"
+          curl -fsSL --connect-timeout 20 --max-time 60 --retry 5 --retry-all-errors -o /tmp/sha256sums "$DIR/sha256sums"
+          curl -fsSL --connect-timeout 20 --max-time 600 --retry 5 --retry-all-errors -o /tmp/sdk.tar.zst "$DIR/$FILE"
           EXPECT=$(awk -v f="$FILE" '{ p = $2; sub(/^\*/, "", p); if (p == f) { print $1; exit } }' /tmp/sha256sums)
           [ -n "$EXPECT" ] || { echo "::error::sha256sums 里找不到 $FILE"; exit 1; }
           ACTUAL=$(sha256sum /tmp/sdk.tar.zst | cut -d' ' -f1)
