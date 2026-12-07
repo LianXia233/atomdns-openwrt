@@ -43,13 +43,29 @@ schema() {
 	printf '{"required":"%s","applied":"%s"}\n' "$req" "$app"
 }
 
+# 应用自己写的日志文件：先从配置里找（file/path 类字段），再退回已知位置。
+# 以前只 tail /tmp/mosdns.log，上游改日志名之后就长期显示“暂无”。
+log_files() {
+	awk '
+		/^[ \t]*(file|path|log|logfile|log_file):[ \t]/ {
+			v = $0
+			sub(/^[^:]*:[ \t]*/, "", v)
+			gsub(/^["'\'']|["'\''][ \t]*$/, "", v)
+			if (v ~ /^\// && (v ~ /\.log$/ || v ~ /^\/tmp\//)) print v
+		}
+	' "$SETTINGS" 2>/dev/null | head -n 3
+}
+
 logs() {
 	n=${1:-60}
 	case "$n" in ''|*[!0-9]*) n=60 ;; esac
 	echo "@SERVICE"
 	logread 2>/dev/null | grep -i atomdns | tail -n "$n"
 	echo "@APP"
-	tail -n "$n" /tmp/mosdns.log 2>/dev/null
+	for f in $(log_files) /tmp/atomdns.log /tmp/mosdns.log; do
+		[ -f "$f" ] || continue
+		tail -n "$n" "$f" 2>/dev/null && break
+	done
 }
 
 replace_block() {
@@ -69,6 +85,8 @@ replace_block() {
 	cat "$tmp" > "$file"
 	rm -f "$tmp"
 }
+
+set_dns_mode() { replace_block "$FLAGS" dns_mode default "$1"; }
 
 validate() {
 	# 写入后整体校验；失败由调用方回滚。
@@ -103,16 +121,38 @@ case "${1:-}" in
 	set-port)
 		case "${2:-}" in ''|*[!0-9]*) echo "bad port" >&2; exit 2 ;; esac
 		[ "$2" -ge 1 ] && [ "$2" -le 65535 ] || { echo "bad port" >&2; exit 2; }
+		# 只改第一条 listen（本地 DNS 监听），并保留原绑定地址
+		# （":5335" / "0.0.0.0:5335" / "[::]:5335"）。原来的 sed 是全局替换，
+		# 配置里第二条 listen（IPv6 / 其它 server 段）会被一起改掉。
 		set_port() {
-			# 保留原来的绑定地址（":5335" / "0.0.0.0:5335" / "[::]:5335"），只换端口。
-			sed -i -E "s/^([ \t]*listen:[ \t]*\")([^\"]*:)?[0-9]+\"/\1\2$1\"/" "$CONF"
+			awk -v port="$1" '
+				!done && /^[ \t]*listen:[ \t]*"/ {
+					if (match($0, /[0-9]+"[ \t]*(#.*)?$/)) {
+						m = substr($0, RSTART, RLENGTH)
+						q = index(m, "\"")
+						$0 = substr($0, 1, RSTART - 1) port substr(m, q)
+						done = 1
+					}
+				}
+				{ print }
+			' "$CONF" > "$CONF.atomdns-tmp" || return 1
+			[ -s "$CONF.atomdns-tmp" ] || { rm -f "$CONF.atomdns-tmp"; return 1; }
+			cat "$CONF.atomdns-tmp" > "$CONF"
+			rm -f "$CONF.atomdns-tmp"
+			grep -qE "^[[:space:]]*listen:[[:space:]]*\"[\":0-9a-fA-F.]*:${1}\"([[:space:]]*(#.*)?)?$" "$CONF" || return 1
 		}
 		commit_file "$CONF" "$CONF.atomdns-bak" set_port "$2" || exit 1
 		;;
-	set-mode)
+	set-dns-mode)
 		case "${2:-}" in realip|fakeip) ;; *) echo "bad mode" >&2; exit 2 ;; esac
-		set_mode() { replace_block "$FLAGS" dns_mode default "$1"; }
-		commit_file "$FLAGS" "$FLAGS.atomdns-bak" set_mode "$2" || exit 1
+		commit_file "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" || exit 1
+		;;
+	# 旧命令名保留：它和 atomdns-dnsctl 的 set-client-mode（relay|direct）不同义，
+	# 以前的两个 set-mode 太容易搞混，这里的规范名是 set-dns-mode。
+	set-mode)
+		echo "提示: configctl 的 set-mode 已更名 set-dns-mode（realip|fakeip）" >&2
+		case "${2:-}" in realip|fakeip) ;; *) echo "bad mode" >&2; exit 2 ;; esac
+		commit_file "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" || exit 1
 		;;
 	set-socks)
 		# 只允许 IP:端口。填域名会让 AtomDNS 为了连代理去解析该域名，
@@ -128,11 +168,12 @@ case "${1:-}" in
 			case "$port" in ''|*[!0-9]*) echo "bad socks port" >&2; exit 2 ;; esac
 			[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { echo "bad socks port" >&2; exit 2; }
 		fi
+		# 一律用已校验过的 $s（脚本开了 set -u，漏参数时 $2 会直接报错）
 		set_socks() { replace_block "$SETTINGS" main_proxy addr "\"$1\""; }
-		commit_file "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$2" || exit 1
+		commit_file "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$s" || exit 1
 		;;
 	*)
-		echo "usage: $0 get|schema|logs [N]|set-port N|set-mode realip|fakeip|set-socks HOST:PORT" >&2
+		echo "usage: $0 get|schema|logs [N]|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2
 		exit 2
 		;;
 esac
