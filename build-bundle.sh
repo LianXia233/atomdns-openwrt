@@ -151,16 +151,17 @@ else
 	echo "警告: 配置包里找不到 ui/main/ui-manifest.json，跳过版本改写" >&2
 fi
 
-# 运行时脚本 + LuCI 页面（files/ 目录已按设备安装路径镜像，整目录带上）
+# 运行时脚本（files/ 按设备安装路径镜像）与 LuCI 页面（luci-app-atomdns/{htdocs,root}）
 cp -a "$HERE/files/." "$TMP/$NAME/files/"
+cp -a "$HERE/luci-app-atomdns/." "$TMP/$NAME/luci-app-atomdns/"
 chmod 0755 "$TMP/$NAME/files/etc/init.d/atomdns" \
 	"$TMP/$NAME/files/etc/init.d/atomdns-recover" \
 	"$TMP/$NAME/files/usr/bin/atomdns-dnsctl" \
 	"$TMP/$NAME/files/usr/bin/atomdns-configctl"
 chmod 0644 "$TMP/$NAME/files/etc/apk/protected_paths.d/atomdns.list" \
-	"$TMP/$NAME/files/usr/share/luci/menu.d/luci-app-atomdns.json" \
-	"$TMP/$NAME/files/usr/share/rpcd/acl.d/luci-app-atomdns.json" \
-	"$TMP/$NAME/files/www/luci-static/resources/view/atomdns/overview.js"
+	"$TMP/$NAME/luci-app-atomdns/root/usr/share/luci/menu.d/luci-app-atomdns.json" \
+	"$TMP/$NAME/luci-app-atomdns/root/usr/share/rpcd/acl.d/luci-app-atomdns.json" \
+	"$TMP/$NAME/luci-app-atomdns/htdocs/luci-static/resources/view/atomdns/overview.js"
 
 # GPL-3.0 要求随二进制分发许可证（主包把它装到 /usr/share/licenses/atomdns/）
 cp -a "$HERE/LICENSE" "$TMP/$NAME/LICENSE"

@@ -378,7 +378,8 @@ AtomDNS 本体版权归 [jasonxtt/atomdns](https://github.com/jasonxtt/atomdns)�
 | `.github/matrix.json` | 包架构 × 目标平台 × 发行线的矩阵清单（唯一事实来源，含未启用的 a72/a76 样例） |
 | `build-bundle.sh` | 把静态二进制 + 默认配置 + procd/LuCI 组装成 `atomdns-openwrt-<ver>-<arch>.tar.gz` 源包，固定 mtime 保证可复现 |
 | `config-extra/` | 构建时追加的直连白名单（`whitelist.txt`）等额外配置 |
-| `files/` | **按设备安装路径镜像**的运行时文件树：`files/etc/init.d/atomdns`（procd 服务）、`files/etc/init.d/atomdns-recover`（开机守卫）、`files/usr/bin/atomdns-dnsctl`（接管/保活）、`files/usr/bin/atomdns-configctl`（读写高级设置）、`files/etc/apk/protected_paths.d/atomdns.list`、`files/www/…`（LuCI JS 视图）、`files/usr/share/luci/menu.d/…`、`files/usr/share/rpcd/acl.d/…`。Makefile 的安装段就是逐目录 cp |
+| `files/` | **按设备安装路径镜像**的运行时文件树：`files/etc/init.d/atomdns`（procd 服务）、`files/etc/init.d/atomdns-recover`（开机守卫）、`files/usr/bin/atomdns-dnsctl`（接管/保活）、`files/usr/bin/atomdns-configctl`（读写高级设置）、`files/etc/apk/protected_paths.d/atomdns.list` |
+| `luci-app-atomdns/` | 标准 LuCI 插件目录结构：`htdocs/luci-static/resources/view/atomdns/overview.js`（JS 视图）、`root/usr/share/luci/menu.d/luci-app-atomdns.json`、`root/usr/share/rpcd/acl.d/luci-app-atomdns.json`（打包时与主程序同打入单 apk） |
 | `scripts/` | 构建期配置注入脚本：`patch-config.py`（注入腾讯 DoH、白名单）、`update-rules.py`（在线更新 SRS 分流规则）；由 `build-bundle.sh` 调用 |
 | `tools/` | 开发与调试工具：`check_pkg_structure.py`（打包结构自检，进 CI lint job）、`check_luci_page.py`（Playwright 无头校验；默认只读，设 `SMOKE_CONFIRM=1` 才会在真机上做取消接管/保存重启）、`sftp_put.py`（SFTP 上传，校验 known_hosts）。不参与构建 |
 | `.github/workflows/build.yml` | CI：编静态二进制 → 各 SDK 打包 apk → 随 Release 发布 apk 与源包 |

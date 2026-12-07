@@ -12,9 +12,10 @@
 
 ### 打包与目录
 
-- `files/` 改为按设备安装路径镜像（`files/etc/init.d/atomdns`、`files/usr/bin/atomdns-dnsctl`、
-  `files/www/…`、`files/usr/share/luci/menu.d/…`、`files/usr/share/rpcd/acl.d/…`）；
-  原先的 `luci/{htdocs,root}` 与 `files/*.init` 命名取消。
+- `files/` 改为按设备安装路径镜像（`files/etc/init.d/atomdns`、`files/usr/bin/atomdns-dnsctl` 等）；
+  LuCI 插件保持标准 `luci-app-atomdns/{htdocs,root}` 仓库路径（`luci-app-atomdns/htdocs/…`、
+  `luci-app-atomdns/root/usr/share/luci/menu.d/luci-app-atomdns.json`、`…/rpcd/acl.d/luci-app-atomdns.json`），
+  打包时与主程序同打入单 apk。
 - `LICENSE` 随源包进 SDK，并安装到设备 `/usr/share/licenses/atomdns/GPL-3.0`；
   `PKG_LICENSE_FILES` 补齐，apk 元数据带 `license` 字段。
 - `PKG_VERSION` / `PKG_RELEASE` / `PKG_HASH.<arch>` 均改为可命令行覆盖；

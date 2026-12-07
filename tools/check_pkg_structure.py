@@ -24,9 +24,9 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VIEW = ROOT / "files/www/luci-static/resources/view/atomdns/overview.js"
-MENU = ROOT / "files/usr/share/luci/menu.d/luci-app-atomdns.json"
-ACL = ROOT / "files/usr/share/rpcd/acl.d/luci-app-atomdns.json"
+VIEW = ROOT / "luci-app-atomdns/htdocs/luci-static/resources/view/atomdns/overview.js"
+MENU = ROOT / "luci-app-atomdns/root/usr/share/luci/menu.d/luci-app-atomdns.json"
+ACL = ROOT / "luci-app-atomdns/root/usr/share/rpcd/acl.d/luci-app-atomdns.json"
 MAKEFILE = ROOT / "Makefile"
 INIT = ROOT / "files/etc/init.d/atomdns"
 SCRIPTS = [
@@ -127,10 +127,10 @@ def check_makefile() -> list[str]:
     for m in re.finditer(r'\$\(PKG_BUILD_DIR\)/([A-Za-z0-9_./-]+)(?=[^A-Za-z0-9_./-]|$)', text):
         installed.append(m.group(1).rstrip("/."))
     for path in sorted(set(installed)):
-        if path.startswith("files/"):
+        if path.startswith(("files/", "luci-app-atomdns/")):
             if not (ROOT / path).exists():
                 fail(f"Makefile 安装了 $(PKG_BUILD_DIR)/{path}，但仓库里没有 {path}")
-        elif path.rstrip("/.") in {"atomdns", "LICENSE", "config", "README.md", "files"}:
+        elif path.rstrip("/.") in {"atomdns", "LICENSE", "config", "README.md", "files", "luci-app-atomdns"}:
             continue
         else:
             fail(f"Makefile 引用了未知的源包路径 $(PKG_BUILD_DIR)/{path}")
@@ -149,7 +149,7 @@ def check_menu_view(menu: dict) -> None:
         if action.get("type") != "view":
             continue
         view_path = action.get("path", "")
-        js = ROOT / "files/www/luci-static/resources" / "view" / f"{view_path}.js"
+        js = ROOT / "luci-app-atomdns/htdocs/luci-static/resources" / "view" / f"{view_path}.js"
         if not js.is_file():
             fail(f"menu.d[{name}] 指向视图 {view_path!r}，但找不到 {rel(js)}")
         else:

@@ -4,9 +4,9 @@
 # cargo-zigbuild）编出静态二进制，OpenWrt SDK 只负责把「二进制 + 默认配置 +
 # 运行时脚本 + LuCI 页面 + 许可证」打成一个 apk。
 #
-# 单包策略（有意为之，不拆 luci-app-atomdns）：目标用户是路由器上手工安装的用户，
-# 一个 apk 装完即可用。仓库里的 files/ 目录按设备安装路径镜像，
-# 所以本 Makefile 的安装段几乎只是逐目录 cp。
+# 单包策略（有意为之，不拆独立 apk）：目标用户是路由器上手工安装的用户，
+# 一个 apk 装完即可用。仓库里 files/ 按设备安装路径镜像，LuCI 前端独立放在
+# luci-app-atomdns/{htdocs,root} 下，保持标准 OpenWrt LuCI 插件目录结构。
 #
 # 源包（atomdns-openwrt-<version>-<arch>.tar.gz）有两种获取方式：
 #   1) 克隆本仓库后本地生成（推荐，见 README「本地构建」）：
@@ -112,14 +112,13 @@ define Package/atomdns/install
 	$(INSTALL_DIR) $(1)/etc/atomdns
 	$(CP) $(PKG_BUILD_DIR)/config/. $(1)/etc/atomdns/
 	$(INSTALL_DIR) $(1)/etc/atomdns/cache $(1)/etc/atomdns/gen
-	# LuCI 前端与主程序同一个包（方案 B：不拆 luci-app-atomdns）。
-	# files/ 已按设备路径镜像，这里整目录拷，不再逐文件写路径。
-	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/atomdns
-	$(CP) $(PKG_BUILD_DIR)/files/www/. $(1)/www/
-	$(INSTALL_DIR) $(1)/usr/share/luci/menu.d
-	$(CP) $(PKG_BUILD_DIR)/files/usr/share/luci/. $(1)/usr/share/luci/
-	$(INSTALL_DIR) $(1)/usr/share/rpcd/acl.d
-	$(CP) $(PKG_BUILD_DIR)/files/usr/share/rpcd/. $(1)/usr/share/rpcd/
+	# LuCI 前端与主程序同一个包（不拆独立 apk，但仓库内保持 luci-app-atomdns/ 标准结构）。
+	$(INSTALL_DIR) $(1)/www
+	$(CP) $(PKG_BUILD_DIR)/luci-app-atomdns/htdocs/. $(1)/www/
+	$(INSTALL_DIR) $(1)/usr/share/luci
+	$(CP) $(PKG_BUILD_DIR)/luci-app-atomdns/root/usr/share/luci/. $(1)/usr/share/luci/
+	$(INSTALL_DIR) $(1)/usr/share/rpcd
+	$(CP) $(PKG_BUILD_DIR)/luci-app-atomdns/root/usr/share/rpcd/. $(1)/usr/share/rpcd/
 	# GPL-3.0：随包分发许可证文本（apk 惯例目录，便于 apk info --license 之外溯源）
 	$(INSTALL_DIR) $(1)/usr/share/licenses/atomdns
 	$(INSTALL_DATA) $(PKG_BUILD_DIR)/LICENSE $(1)/usr/share/licenses/atomdns/GPL-3.0

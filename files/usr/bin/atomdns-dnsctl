@@ -192,9 +192,8 @@ repair() {
 	pidof atomdns >/dev/null 2>&1 || return 0
 	p=$(port)
 	[ -n "$p" ] || p=5335
-	wait_listen "$p" || return 1
 
-	if ! listening "$p"; then
+	if ! wait_listen "$p"; then
 		# 进程在但端口不通（配置坏 / 端口被占）：连续 3 次就还原 dnsmasq 并撤掉接管
 		# 意图（删 WANT），否则 repair 会反复把上游指回一个没人监听的端口 —— 等价于
 		# 主动制造 DNS 黑洞。恢复后请在 LuCI 里重新点“立即接管”。
@@ -205,6 +204,7 @@ repair() {
 		if [ "$n" -ge 3 ]; then
 			echo "保活: 端口 $p 连续 $n 次未监听，还原 dnsmasq 并停止接管" >&2
 			rm -f "$WANT" "$FAILS"
+			nft delete table inet "$TABLE" 2>/dev/null
 			restore_dnsmasq
 		fi
 		return 1

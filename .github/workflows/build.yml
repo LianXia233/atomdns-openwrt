@@ -81,7 +81,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for f in $(git ls-files 'files/www/**/*.js'); do node --check "$f"; done
+          for f in $(git ls-files 'luci-app-atomdns/**/*.js'); do node --check "$f"; done
 
       - name: JSON + repo metadata checks
         shell: bash
