@@ -8,6 +8,8 @@
 # 启动成功后接管 DNS（LAN :53 -> dnsmasq -> AtomDNS）；停止时自动还原
 # dnsmasq 配置并删除接管规则，避免停用后 DNS 断掉。
 
+# 这些变量由 /etc/rc.common 读取，本文件内不直接引用
+# shellcheck disable=SC2034
 START=99
 STOP=10
 USE_PROCD=1

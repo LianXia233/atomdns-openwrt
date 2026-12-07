@@ -67,7 +67,9 @@ jobs:
           printf '%s\n' "${SH[@]}"
           for f in "${SH[@]}"; do sh -n "$f"; done
           # runner 自带 shellcheck
-          shellcheck -S warning -e SC1091 "${SH[@]}"
+          # SC1091: 不跟踪 /etc/rc.common 这类外部 source
+          # SC1007: `CDPATH= cd -- ...` 是给单条命令传空环境变量，不是赋值笔误
+          shellcheck -S warning -e SC1091,SC1007 "${SH[@]}"
 
       - name: Python syntax
         shell: bash
