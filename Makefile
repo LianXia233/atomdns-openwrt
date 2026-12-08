@@ -10,14 +10,14 @@
 #
 # 源包（atomdns-openwrt-<version>-<arch>.tar.gz）有两种获取方式：
 #   1) 克隆本仓库后本地生成（推荐，见 README「本地构建」）：
-#        ARCH=x86_64 VERSION=1.0.0 ./build-bundle.sh atomdns-linux-amd64-musl.tar.gz config_rust.zip dist
+#        ARCH=x86_64 VERSION=1.0.1 ./build-bundle.sh atomdns-linux-amd64-musl.tar.gz config_rust.zip dist
 #   2) 从本仓库 Release 下载 CI 已构建好的同名源包（每个架构一个，见 SOURCE_SHA256SUMS）。
 #
 # 用法（详见 README.md）：
-#   cp dist/atomdns-openwrt-1.0.0-aarch64_cortex-a53.tar.gz <sdk>/dl/
+#   cp dist/atomdns-openwrt-1.0.1-aarch64_cortex-a53.tar.gz <sdk>/dl/
 #   mkdir -p <sdk>/package/atomdns && cp Makefile <sdk>/package/atomdns/Makefile
 #   cd <sdk> && make defconfig
-#   make PKG_VERSION=1.0.0 package/atomdns/compile V=s
+#   make PKG_VERSION=1.0.1 package/atomdns/compile V=s
 # 架构默认由 SDK 的 ARCH_PACKAGES 推导；必要时显式传 ATOMDNS_ARCH / PKG_HASH。
 
 include $(TOPDIR)/rules.mk
@@ -25,9 +25,9 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=atomdns
 # 版本的唯一事实来源是 git tag；这里用 ?= 以便 CI / 命令行覆盖
 # （CI 必须传 PKG_VERSION，否则源包名、Build 目录与 apk 版本都会跟 tag 脱钩）。
-PKG_VERSION?=1.0.0
+PKG_VERSION?=1.0.1
 # 只改打包脚本/LuCI/配置默认值时递增 PKG_RELEASE，不改 PKG_VERSION。
-PKG_RELEASE?=5
+PKG_RELEASE?=1
 
 PKG_LICENSE:=GPL-3.0-only
 # 源包里带 LICENSE（build-bundle.sh 注入），构建系统会校验该文件存在；

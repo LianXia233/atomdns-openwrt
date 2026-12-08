@@ -12,7 +12,7 @@ HOST = os.environ.get("ROUTER_HOST")
 PASS = os.environ.get("ROUTER_PASS")
 # 页面里的「WebUI 版本」是打包版本（build-bundle.sh 注入 ui-manifest），
 # 随发布 tag 变化；可用 RELEASE_VERSION 覆盖该断言。
-RELEASE_VERSION = os.environ.get("RELEASE_VERSION", "v1.0.0")
+RELEASE_VERSION = os.environ.get("RELEASE_VERSION", "v1.0.1")
 if not HOST or not PASS:
     sys.exit("set ROUTER_HOST and ROUTER_PASS first")
 BASE = "http://" + HOST + "/cgi-bin/luci"

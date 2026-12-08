@@ -18,7 +18,7 @@ CONF_ZIP=${2:?需要 config_rust.zip}
 OUT_DIR=${3:-dist}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # 包/发布版本号；CI 传 VERSION=<x.y.z>，本地默认与 Makefile 的 PKG_VERSION 缺省一致
-VERSION=${VERSION:-1.0.0}
+VERSION=${VERSION:-1.0.1}
 case "$VERSION" in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "VERSION 必须是 x.y.z（当前 '$VERSION'）" >&2; exit 1 ;;
@@ -147,7 +147,7 @@ else
 	echo "跳过分流规则在线更新（UPDATE_RULES=0）"
 fi
 
-# 发布版本号写进 WebUI 清单，避免发布 v1.0.0 时界面仍显示上游版本号。
+# 发布版本号写进 WebUI 清单，避免发布 v1.0.1 时界面仍显示上游版本号。
 MANIFEST="$TMP/$NAME/config/ui/main/ui-manifest.json"
 if [ -f "$MANIFEST" ]; then
 	sed -i 's/"ui_version"[[:space:]]*:[[:space:]]*"[^"]*"/"ui_version": "v'"$VERSION"'"/' "$MANIFEST"
