@@ -16,6 +16,9 @@
  *   - fs.read /etc/atomdns/webinfo/rust_config_update_state.json：配置 schema
  *   - fs.stat /etc/rc.d/S99atomdns：开机自启
  *   - /proc/<pid>/status、/proc/<pid>/stat、/proc/uptime：内存、线程、运行时长
+ *   - fs.exec /usr/bin/atomdns-configctl get：端口/模式/SOCKS（configctl
+ *     优先读 WebUI 的 webinfo/settings.json，再回退 YAML，因此这里显示的
+ *     是 WebUI 与 YAML 一致的实际生效值）
  */
 
 var callServiceList = rpc.declare({
@@ -368,34 +371,42 @@ function formatAppTime(ts, offsetMinutes) {
 		return ts;
 
 	if (offsetMinutes == null)
-		return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
+		return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
 			pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
 
 	d = new Date(d.getTime() + offsetMinutes * 60000);
 
-	return pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()) + ' ' +
+	return d.getUTCFullYear() + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()) + ' ' +
 		pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
 }
 
+/* syslog 的 "Dec  8 19:20:34 2026" 换算成 "2026-12-08 19:20:34"，
+ * 与应用日志日期口径一致，混排后可直接按时间字符串排序。 */
+var MONTHS = {
+	Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06',
+	Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12'
+};
+
 function formatServiceLine(line) {
-	var m = /^\w{3} \w{3}\s+\d+ (\d{2}:\d{2}:\d{2}) \d{4} (\S+) (\S+?)(?:\[\d+\])?: (.*)$/.exec(line);
+	var m = /^\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{2}:\d{2}:\d{2})\s+(\d{4})\s+(\S+) (\S+?)(?:\[\d+\])?: (.*)$/.exec(line);
 
 	if (!m)
 		return line;
 
-	var sev = m[2].split('.').pop();
+	var sev = m[5].split('.').pop();
 	var level = (sev === 'err' || sev === 'crit' || sev === 'alert' || sev === 'emerg')
 		? '错误'
 		: (sev === 'warn' || sev === 'warning') ? '警告'
 		: (sev === 'notice') ? '提示' : '信息';
 
-	var source = m[3] === 'atomdns' ? 'AtomDNS'
-		: m[3] === 'atomdns-dnsctl' ? 'DNS 接管'
-		: m[3] === 'procd' ? '进程管理'
-		: m[3] === 'dispatcher.uc' ? 'LuCI'
-		: m[3];
+	var source = m[6] === 'atomdns' ? 'AtomDNS'
+		: m[6] === 'atomdns-dnsctl' ? 'DNS 接管'
+		: m[6] === 'procd' ? '进程管理'
+		: m[6] === 'dispatcher.uc' ? 'LuCI'
+		: m[6];
 
-	return m[1] + ' [' + level + '] ' + source + ' · ' + m[4];
+	return m[4] + '-' + (MONTHS[m[1]] || m[1]) + '-' + pad2(parseInt(m[2], 10)) +
+		' ' + m[3] + ' [' + level + '] ' + source + ' · ' + m[7];
 }
 
 function parseLogs(raw, offsetMinutes) {
@@ -434,19 +445,122 @@ function parseLogs(raw, offsetMinutes) {
 	return out;
 }
 
-function logBlock(id, title, lines) {
-	var text = lines.length ? lines.slice(-40).join('\n') : '暂无';
+/* 日志区按终端窗口呈现：深色底、等宽字体、时间戳青色、级别按错误/警告分色。
+ * 配色是这块「终端」自身的视觉风格，不跟随 LuCI 明暗主题，
+ * 因此浅色与深色主题下都保持同一套可读性。 */
+var TERM = {
+	bg: '#0d1117',
+	bar: '#161b22',
+	fg: '#c9d1d9',
+	dim: '#6e7681',
+	cyan: '#79c0ff',
+	green: '#7ee787',
+	amber: '#e3b341',
+	red: '#ff7b72',
+	border: '#30363d'
+};
 
-	return E('div', { 'class': 'cbi-value' }, [
-		E('label', { 'class': 'cbi-value-title' }, title + '（' + lines.length + '）'),
-		E('div', { 'class': 'cbi-value-field' }, [
-			E('pre', {
-				'id': 'atomdns-log-' + id,
-				'style': 'max-height:180px;overflow:auto;white-space:pre-wrap;' +
-					'font-size:12px;line-height:1.45;margin:0;' +
-					(lines.length ? '' : 'color:#888')
-			}, text)
-		])
+var TERM_FONT = 'ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,' +
+	'"Liberation Mono",monospace';
+
+function termLineColor(level) {
+	return level === 'error' ? TERM.red : level === 'warn' ? TERM.amber : TERM.fg;
+}
+
+/* 把 parseLogs 生成的纯文本按「时间戳 / 级别 / 正文」着色。
+ * 两类日志统一为 "YYYY-MM-DD HH:MM:SS" 开头，便于混排按时间排序。 */
+function termLine(line, level) {
+	var m = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(.*)$/.exec(line);
+	var color = termLineColor(level);
+	var parts = [];
+
+	if (!m) {
+		parts.push(E('span', { 'style': 'color:' + color }, line));
+		return E('div', { 'style': 'min-height:1.5em' }, parts);
+	}
+
+	parts.push(E('span', { 'style': 'color:' + TERM.cyan }, m[1]));
+	parts.push(' ');
+
+	var tag = /^\[([^\]]+)\]\s*(.*)$/.exec(m[2]);
+	if (tag) {
+		parts.push(E('span', { 'style': 'color:' + color }, '[' + tag[1] + ']'));
+		parts.push(' ');
+		parts.push(E('span', { 'style': 'color:' + color }, tag[2]));
+	}
+	else {
+		parts.push(E('span', { 'style': 'color:' + color }, m[2]));
+	}
+
+	return E('div', { 'style': 'min-height:1.5em' }, parts);
+}
+
+/* 全部日志集中在一扇终端窗口里：标题栏三圆点 + 命令行，
+ * 所有来源按时间混排（不分类），默认展开；刷新时 draw() 恢复展开与滚动位置。 */
+function termWindow(parsed, open) {
+	/* 每类日志每行带时间戳，合并后按时间升序排列，形成单一时间线 */
+	var entries = [];
+	[
+		{ lines: parsed.service, level: 'service' },
+		{ lines: parsed.error, level: 'error' },
+		{ lines: parsed.warn, level: 'warn' },
+		{ lines: parsed.info, level: 'info' }
+	].forEach(function(g) {
+		g.lines.forEach(function(line) {
+			entries.push({ time: line.slice(0, 19), line: line, level: g.level });
+		});
+	});
+
+	entries.sort(function(a, b) {
+		return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
+	});
+
+	var total = entries.length;
+	var shown = entries.slice(-40);
+	var body = E('div', {
+		'id': 'atomdns-log-all',
+		'style': 'max-height:320px;overflow:auto;margin:0;padding:10px 12px;' +
+			'background:' + TERM.bg + ';color:' + TERM.fg + ';' +
+			'font-family:' + TERM_FONT + ';font-size:12px;line-height:1.55;' +
+			'white-space:pre-wrap;word-break:break-word'
+	});
+
+	if (!shown.length) {
+		body.appendChild(E('div', { 'style': 'color:' + TERM.dim }, '# 暂无日志'));
+	}
+	else {
+		shown.forEach(function(entry) {
+			body.appendChild(termLine(entry.line, entry.level));
+		});
+	}
+
+	function dot(color) {
+		return E('span', {
+			'style': 'display:inline-block;width:9px;height:9px;border-radius:50%;' +
+				'background:' + color
+		});
+	}
+
+	return E('details', {
+		'open': open ? 'open' : null,
+		'style': 'margin:0;border:1px solid ' + TERM.border +
+			';border-radius:6px;overflow:hidden;background:' + TERM.bg
+	}, [
+		E('summary', {
+			'style': 'display:flex;align-items:center;gap:8px;padding:7px 12px;' +
+				'cursor:pointer;background:' + TERM.bar + ';color:' + TERM.fg + ';' +
+				'border-bottom:1px solid ' + TERM.border + ';' +
+				'font-family:' + TERM_FONT + ';font-size:12px'
+		}, [
+			E('span', { 'style': 'display:inline-flex;gap:5px' }, [
+				dot('#ff5f56'), dot('#ffbd2e'), dot('#27c93f')
+			]),
+			E('span', { 'style': 'color:' + TERM.dim }, '$'),
+			E('span', {}, 'atomdns logs --all'),
+			E('span', { 'style': 'margin-left:auto;color:' + TERM.dim },
+				total + ' 行')
+		]),
+		body
 	]);
 }
 
@@ -496,6 +610,7 @@ function ctlButton(label, command, style, context, after) {
 function clearLogsButton(context, after) {
 	return E('button', {
 		'class': 'btn cbi-button cbi-button-reset',
+		'style': 'font-family:' + TERM_FONT + ';font-size:12px;padding:3px 10px',
 		'click': ui.createHandlerFn(context, function() {
 			/* 日志是排障依据，清空不可恢复，先挡一次误点 */
 			if (!window.confirm('确定清除应用日志吗？此操作不可恢复。'))
@@ -605,13 +720,14 @@ return view.extend({
 		function draw(status) {
 			current = status;
 
-			var scroll = {};
-
-			[ 'service', 'error', 'warn', 'info' ].forEach(function(id) {
-				var el = document.getElementById('atomdns-log-' + id);
-				if (el)
-					scroll[id] = el.scrollTop;
-			});
+			/* 刷新会重建整棵 DOM：先记住页面滚动、终端框内部滚动与折叠状态。
+			 * 页面级滚动必须显式保存——清空容器时浏览器会把 scrollY 夹到 0，
+			 * 只恢复日志框内部滚动仍会让页面跳回顶部。 */
+			var pageY = window.pageYOffset || document.documentElement.scrollTop || 0;
+			var log = document.getElementById('atomdns-log-all');
+			var logScroll = log ? log.scrollTop : 0;
+			var logBox = log ? log.parentNode : null;
+			var logOpen = logBox && logBox.tagName === 'DETAILS' ? !!logBox.open : true;
 
 			while (container.firstChild)
 				container.removeChild(container.firstChild);
@@ -661,8 +777,11 @@ return view.extend({
 
 			var header = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, 'AtomDNS'),
-				E('p', {}, 'MosDNS 兼容的 DNS 分流器，附带缓存、路由学习与查询审计。'),
-				E('div', { 'style': 'margin:12px 0' }, [
+				E('p', { 'style': 'margin:4px 0 10px;color:#666;font-size:13px' },
+					'MosDNS 兼容的 DNS 分流器，附带缓存、路由学习与查询审计。'),
+				E('div', {
+					'style': 'display:flex;flex-wrap:wrap;gap:6px;margin:0 0 4px'
+				}, [
 					E('button', {
 						'class': 'btn cbi-button cbi-button-apply',
 						'disabled': status.running ? null : 'disabled',
@@ -670,13 +789,9 @@ return view.extend({
 							window.open(webuiURL(status), '_blank');
 						})
 					}, '打开 WebUI'),
-					' ',
 					actionButton('启动', 'start', 'cbi-button-apply', context, refresh),
-					' ',
 					actionButton('停止', 'stop', 'cbi-button-reset', context, refresh),
-					' ',
 					actionButton('重启', 'restart', 'cbi-button-action', context, refresh),
-					' ',
 					E('button', {
 						'class': 'btn cbi-button ' + (status.enabled ? 'cbi-button-reset' : 'cbi-button-apply'),
 						'click': ui.createHandlerFn(context, function() {
@@ -709,27 +824,26 @@ return view.extend({
 
 			var parsed = parseLogs(status.logRaw, status.tzOffset);
 			var logs = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '日志'),
-				E('p', {}, '按来源/级别细分；级别与来源为中文标注，日志正文保持原文。'
-					+ '应用日志时间按 OpenWrt 系统时区（' + tzLabel(status.tzOffset, status.tzName)
-					+ '）换算，与接管与服务的系统日志同口径。'
-					+ '状态每 5 秒刷新，日志与配置 schema 每 30 秒刷新一次。'),
-				E('div', { 'style': 'margin:0 0 12px' }, [
-					clearLogsButton(context, refreshLogs),
-					E('span', {
-						'style': 'margin-left:8px;color:#666;font-size:12px'
-					}, '仅清空应用日志文件；接管与服务（系统日志）保留')
+				E('div', {
+					'style': 'display:flex;align-items:center;justify-content:space-between;' +
+						'flex-wrap:wrap;gap:8px;margin-bottom:4px'
+				}, [
+					E('h3', { 'style': 'margin:0' }, '日志'),
+					E('div', { 'style': 'display:flex;align-items:center;gap:8px' }, [
+						E('span', { 'style': 'color:#666;font-size:12px' },
+							'时区 ' + tzLabel(status.tzOffset, status.tzName)),
+						clearLogsButton(context, refreshLogs)
+					])
 				]),
-				logBlock('service', '接管与服务', parsed.service),
-				logBlock('error', '应用错误', parsed.error),
-				logBlock('warn', '应用警告', parsed.warn),
-				logBlock('info', '应用信息', parsed.info)
+				E('p', { 'style': 'margin:4px 0 10px;color:#666;font-size:12px' },
+					'所有日志按时间混排，应用日志按 OpenWrt 系统时区换算；状态 5 秒刷新，日志 30 秒刷新。'),
+				termWindow(parsed, true)
 			]);
 
 			var advanced = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '高级设置'),
-				E('p', {}, '保存后会重启 AtomDNS 并重新接管；取消接管会立刻恢复原 dnsmasq 设置，' +
-					'HomeProxy/sing-box 的代理链路不受影响。'),
+				E('p', { 'style': 'margin:4px 0 10px;color:#666;font-size:13px' },
+					'保存后重启 AtomDNS；DNS 接管变更会立即生效。'),
 				field('DNS 接管', [
 					badge(status.takeover ? '已接管' : '未接管', status.takeover), ' ',
 					ctlButton('立即接管', 'apply', 'cbi-button-apply', context, refresh), ' ',
@@ -774,11 +888,7 @@ return view.extend({
 								ui.addNotification(null, E('p', {}, '切换失败：' + err.message), 'error');
 							});
 						})
-					}, '应用'),
-					E('p', { 'style': 'margin-top:6px;color:#666' },
-						'直连：LAN 的 53 直接交给 AtomDNS，审计/查询日志显示真实客户端 IP，' +
-						'但 dnsmasq 的本地 DHCP 名字（.lan）不再参与解析，需要就加到 hosts。' +
-						'中继：保留本地名字，客户端统一显示为 127.0.0.1。')
+					}, '应用')
 				]),
 				field('运行模式', E('select', {
 					'id': 'atomdns-adv-mode',
@@ -800,49 +910,56 @@ return view.extend({
 						'class': 'cbi-input-text',
 						'placeholder': '127.0.0.1:5330',
 						'value': String(status.cfgctl.socks || '')
-					}),
-					E('p', { 'style': 'margin-top:6px;color:#666' },
-						'只填 IP:端口（如 HomeProxy 的 127.0.0.1:5330）。不要填域名：' +
-						'AtomDNS 为连代理去解析该域名会形成 DNS 回环。')
+					})
 				]),
 				E('div', { 'class': 'cbi-value' }, [
 					E('label', { 'class': 'cbi-value-title' }, ''),
 					E('div', { 'class': 'cbi-value-field' }, [
-						E('button', {
-							'class': 'btn cbi-button cbi-button-apply',
-							'click': ui.createHandlerFn(context, saveAdvanced)
-						}, '保存并重启'),
-						status.cfgctl.override ? E('p', {
-							'style': 'margin-top:8px;color:#b26a00'
-						}, '检测到 AtomDNS WebUI 已保存过设置（webinfo/settings.json），' +
-							'它会覆盖这里的 YAML 修改。') : ''
+						E('div', {
+							'style': 'display:flex;align-items:center;flex-wrap:wrap;gap:8px'
+						}, [
+							E('button', {
+								'class': 'btn cbi-button cbi-button-apply',
+								'click': ui.createHandlerFn(context, saveAdvanced)
+							}, '保存并重启'),
+							status.cfgctl.override ? E('span', {
+								'style': 'color:#3a8a3a;font-size:12px'
+							}, '已与 WebUI 同步') : ''
+						])
 					])
 				])
 			]);
 
-			var hint = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, '说明'),
-				E('p', {}, '服务启动后自动接管：LAN 的 :53 先交给 dnsmasq（本地 DHCP 名字仍可解析），' +
-					'dnsmasq 再转发给 AtomDNS。停止服务或点“取消接管”会还原 dnsmasq 配置并删除接管规则。'),
-				E('p', {}, '接管失败时（进程没起来 / 端口没监听 / nft 建不了规则）会自动还原 dnsmasq，' +
-					'不会把上游留在无人监听的端口上。接管过程中如果自检连续 3 次发现 AtomDNS 端口不通，' +
-					'同样会还原 dnsmasq 并停止接管 —— 修好配置后重新点“立即接管”即可。'),
-				E('p', {}, '与 HomeProxy 搭配时保持 RealIP 模式：国外域名由 AtomDNS 返回真实 IP，' +
-					'实际流量仍由 sing-box 的 TUN/分流规则代理。FakeIP 模式需要本机提供 FakeIP 上游。'),
-				E('p', {}, 'WebUI 与 API 目前没有认证，9099 端口只应暴露在内网。')
+			/* 说明默认折叠，不再占据首屏空间；需要时展开阅读。 */
+			var hint = E('details', {
+				'class': 'cbi-section',
+				'style': 'margin-top:8px'
+			}, [
+				E('summary', {
+					'style': 'cursor:pointer;font-weight:600;font-size:14px;padding:4px 0'
+				}, '说明与注意事项'),
+				E('p', { 'style': 'color:#666;font-size:13px' },
+					'服务启动后自动接管 LAN :53 → dnsmasq → AtomDNS；停止/取消接管会还原 dnsmasq。' +
+					'接管失败或自检连续 3 次不通会自动还原，修好后点“立即接管”即可。'),
+				E('p', { 'style': 'color:#666;font-size:13px' },
+					'与 HomeProxy 搭配用 RealIP；FakeIP 需本机 FakeIP 上游。' +
+					'WebUI/API 无认证，9099 仅限内网。')
 			]);
 
 			container.appendChild(header);
 			container.appendChild(table);
-			container.appendChild(logs);
 			container.appendChild(advanced);
+			container.appendChild(logs);
 			container.appendChild(hint);
 
-			[ 'service', 'error', 'warn', 'info' ].forEach(function(id) {
-				var el = document.getElementById('atomdns-log-' + id);
-				if (el && scroll[id])
-					el.scrollTop = scroll[id];
-			});
+			var newLog = document.getElementById('atomdns-log-all');
+			if (newLog) {
+				var newBox = newLog.parentNode;
+				if (newBox && newBox.tagName === 'DETAILS')
+					newBox.open = logOpen;
+				newLog.scrollTop = logScroll;
+			}
+			window.scrollTo(0, pageY);
 		}
 
 		draw(initial);

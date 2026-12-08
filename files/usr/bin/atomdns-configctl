@@ -1,8 +1,9 @@
 #!/bin/sh
 # Read/write the few AtomDNS settings exposed by the LuCI advanced panel.
-# Only touches the YAML files shipped with the package; the AtomDNS WebUI's
-# webinfo/settings.json (when present) still has the final say, and `get`
-# reports that as "override".
+# The AtomDNS WebUI's webinfo/settings.json stores only differences from the
+# YAML defaults and is the runtime source of truth. `get` reads it first and
+# falls back to YAML; `set-*` writes YAML then drops the matching WebUI
+# difference so both panels show the same effective value.
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -18,16 +19,65 @@ port() {
 	awk -F'"' '/^[ \t]*listen:/ { v = $2; sub(/^.*:/, "", v); print v; exit }' "$CONF" 2>/dev/null
 }
 
+# 从 WebUI 的 settings.json 读 flags.<key>。WebUI 只写差异，choice flag
+# 存的是选项字符串（如 realip/fakeip）；读不到时返回空，调用方回退 YAML。
+ui_flag() {
+	[ -s "$UI_STATE" ] || return 0
+	awk -v k="$1" '
+		/"flags"[[:space:]]*:/ { in_flags = 1; next }
+		in_flags && /^[[:space:]]*\}/ { in_flags = 0; next }
+		in_flags {
+			line = $0
+			sub(/^[[:space:]]*"/, "", line)
+			# line 形如 dns_mode": "realip"，key 后带一个引号；去掉后再比对。
+			keyline = line
+			sub(/".*$/, "", keyline)
+			if (keyline == k) {
+				sub(/^[^:]*:[[:space:]]*"/, "", line)
+				sub(/".*$/, "", line)
+				print line
+				exit
+			}
+		}
+	' "$UI_STATE" 2>/dev/null
+}
+
+# 从 WebUI 的 settings.json 读 proxies.main_proxy.addr。
+ui_proxy() {
+	[ -s "$UI_STATE" ] || return 0
+	awk '
+		/"proxies"[[:space:]]*:/ { in_prox = 1; next }
+		in_prox && /"main_proxy"[[:space:]]*:/ { in_main = 1; next }
+		in_prox && /^[[:space:]]*\}/ { in_prox = 0; in_main = 0; next }
+		in_main && /^[[:space:]]*\}/ { in_main = 0; next }
+		in_main && /"addr"[[:space:]]*:/ {
+			line = $0
+			sub(/^[^:]*:[[:space:]]*"/, "", line)
+			sub(/".*$/, "", line)
+			print line
+			exit
+		}
+	' "$UI_STATE" 2>/dev/null
+}
+
 mode() {
+	# WebUI 的实际生效值优先；只接受已知选项，避免异常值带进 LuCI。
+	v=$(ui_flag dns_mode)
+	case "$v" in realip|fakeip) echo "$v"; return ;; esac
 	awk '/- tag:[[:space:]]*dns_mode/{f=1} f && /^[[:space:]]*default:/{print $2; exit}' "$FLAGS" 2>/dev/null
 }
 
 socks() {
+	# WebUI 清空代理时会移除差异字段，此时回退到 YAML 值。
+	v=$(ui_proxy)
+	[ -n "$v" ] && { echo "$v"; return; }
 	awk '/- tag:[[:space:]]*main_proxy/{f=1} f && /^[[:space:]]*addr:/{v=$0; sub(/^[^:]*:[[:space:]]*/,"",v); gsub(/"/,"",v); print v; exit}' "$SETTINGS" 2>/dev/null
 }
 
 override() {
-	if [ -s "$UI_STATE" ] && grep -qE '"(dns_mode|main_proxy)"' "$UI_STATE" 2>/dev/null; then
+	# 保留字段供 LuCI 判断"WebUI 是否保存过设置"；get 已读取实际值，
+	# 因此这里仅表示存在自定义差异，不再意味着 YAML 修改会被覆盖。
+	if [ -s "$UI_STATE" ] && grep -qE '"(dns_mode|main_proxy|addr)"' "$UI_STATE" 2>/dev/null; then
 		echo true
 	else
 		echo false
@@ -145,6 +195,62 @@ commit_file() {
 	rm -f "$backup"
 }
 
+# 从 settings.json 删除 flags.<key> 这一行。flags section 会保留为空对象，
+# WebUI 下次读取时回退到 YAML 默认值；这比在 shell 里重写 JSON 更安全。
+ui_drop_flag() {
+	[ -s "$UI_STATE" ] || return 0
+	awk '
+		/"flags"[[:space:]]*:/ { in_flags = 1; print; next }
+		in_flags && /^[[:space:]]*\}/ { in_flags = 0; print; next }
+		in_flags && /^[[:space:]]*"dns_mode":/ { next }
+		{ print }
+	' "$UI_STATE"
+}
+
+# 从 settings.json 删除 proxies.main_proxy.addr 这一行。
+ui_drop_proxy() {
+	[ -s "$UI_STATE" ] || return 0
+	awk '
+		/"proxies"[[:space:]]*:/ { in_prox = 1; print; next }
+		in_prox && /"main_proxy"[[:space:]]*:/ { in_main = 1; print; next }
+		in_prox && /^[[:space:]]*\}/ { in_prox = 0; in_main = 0; print; next }
+		in_main && /^[[:space:]]*\}/ { in_main = 0; print; next }
+		in_main && /"addr"[[:space:]]*:/ { next }
+		{ print }
+	' "$UI_STATE"
+}
+
+# 写 YAML 成功后删除 WebUI 对应的差异字段，使两端都回退到同一份 YAML 值。
+# $1 yaml, $2 yaml backup, $3 yaml 写入函数, $4 写入值, $5 ui_drop 函数名
+commit_synced() {
+	file=$1; backup=$2; writer=$3; value=$4; dropper=$5
+	ui_bak="$UI_STATE.atomdns-bak"
+	ui_tmp="$UI_STATE.atomdns-tmp"
+	ui_had=0
+	[ -s "$UI_STATE" ] && { cp "$UI_STATE" "$ui_bak" || return 1; ui_had=1; }
+
+	cp "$file" "$backup" || return 1
+	if ! "$writer" "$value" || ! validate; then
+		cp "$backup" "$file"
+		rm -f "$backup"
+		[ "$ui_had" -eq 1 ] && rm -f "$ui_bak"
+		echo "配置未通过校验，已回滚" >&2
+		return 1
+	fi
+
+	if [ "$ui_had" -eq 1 ]; then
+		if ! "$dropper" > "$ui_tmp" || ! validate; then
+			cp "$backup" "$file"
+			cp "$ui_bak" "$UI_STATE"
+			rm -f "$backup" "$ui_bak" "$ui_tmp"
+			echo "WebUI 状态同步失败，已回滚" >&2
+			return 1
+		fi
+		cat "$ui_tmp" > "$UI_STATE"
+	fi
+	rm -f "$backup" "$ui_bak" "$ui_tmp"
+}
+
 case "${1:-}" in
 	get)
 		printf '{"port":"%s","mode":"%s","socks":"%s","override":%s}\n' \
@@ -189,14 +295,14 @@ case "${1:-}" in
 		;;
 	set-dns-mode)
 		case "${2:-}" in realip|fakeip) ;; *) echo "bad mode" >&2; exit 2 ;; esac
-		commit_file "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" || exit 1
+		commit_synced "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" ui_drop_flag || exit 1
 		;;
 	# 旧命令名保留：它和 atomdns-dnsctl 的 set-client-mode（relay|direct）不同义，
 	# 以前的两个 set-mode 太容易搞混，这里的规范名是 set-dns-mode。
 	set-mode)
 		echo "提示: configctl 的 set-mode 已更名 set-dns-mode（realip|fakeip）" >&2
 		case "${2:-}" in realip|fakeip) ;; *) echo "bad mode" >&2; exit 2 ;; esac
-		commit_file "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" || exit 1
+		commit_synced "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" ui_drop_flag || exit 1
 		;;
 	set-socks)
 		# 只允许 IP:端口。填域名会让 AtomDNS 为了连代理去解析该域名，
@@ -214,7 +320,7 @@ case "${1:-}" in
 		fi
 		# 一律用已校验过的 $s（脚本开了 set -u，漏参数时 $2 会直接报错）
 		set_socks() { replace_block "$SETTINGS" main_proxy addr "\"$1\""; }
-		commit_file "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$s" || exit 1
+		commit_synced "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$s" ui_drop_proxy || exit 1
 		;;
 	*)
 		echo "usage: $0 get|schema|tz|logs [N]|clear-logs|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2

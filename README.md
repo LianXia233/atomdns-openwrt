@@ -38,7 +38,7 @@
 | 🧩 | **单包即用** | 一个 `.apk` 打包主程序、默认配置、SRS 规则、LuCI 界面与接管脚本，仅依赖 `ca-bundle` |
 | 🔀 | **自动接管与还原** | 启动自动接管 LAN DNS（`LAN :53 → dnsmasq → AtomDNS :5335`），停止或卸载自动恢复原 `dnsmasq` |
 | 🛡 | **失败安全与保活** | 端口未就绪不接管；每 30s 自检一次，被 HomeProxy / fw4 重置时自动修回；连续 3 次不通自动退回 |
-| 🖥 | **LuCI 控制台** | 集成状态监控、PID/内存/线程、分类日志与端口/模式/SOCKS5 高级设置 |
+| 🖥 | **LuCI 控制台** | 集成状态监控、PID/内存/线程、终端风格统一日志（完整日期、按时间混排）与端口/模式/SOCKS5 高级设置；高级设置与原生 WebUI 自动同步 |
 | 🚀 | **代理友好** | 默认 `realip` 模式，内置国内 DoH/DoT 与直连白名单，国外 DoH 可经 HomeProxy/sing-box TUN 或 SOCKS5 出站 |
 
 ---
@@ -94,6 +94,8 @@ apk add --allow-untrusted /tmp/atomdns-*.apk
 
 > [!NOTE]
 > 在 LuCI 保存配置时，系统会自动先备份原文件并运行 `atomdns check` 校验，校验失败则自动回滚，避免错误配置导致服务无法启动。
+>
+> 高级设置的运行模式与 SOCKS5 上游会以 WebUI 已保存的值为准显示，两端保持一致；从 LuCI 修改并保存时，会同步写回配置并清除 WebUI 中的对应差异，避免两处显示不一致。
 
 ### 4. 与 HomeProxy / sing-box 共存
 
@@ -219,7 +221,7 @@ make PKG_VERSION=1.0.0 ATOMDNS_ARCH=aarch64_cortex-a53 \
 
 编译产物位于 `<sdk>/bin/packages/<arch>/*/atomdns-*.apk`；在 `make menuconfig` 中位于 **LuCI → Applications → atomdns**。
 
-LuCI 概览页的应用日志时间按**路由器自身的系统时区**（`/etc/config/system` 的 `zonename`）显示，与「接管与服务」的系统日志同口径；在浏览器电脑处于其它时区时也不会错位。修改系统时区后页面会在下一次 30 秒刷新时自动跟随。
+LuCI 概览页把系统日志与应用日志合并为一条按时间排序的时间线，终端风格展示，时间戳统一为 `YYYY-MM-DD HH:MM:SS` 完整日期。应用日志时间按**路由器自身的系统时区**（`/etc/config/system` 的 `zonename`）换算，与系统日志同口径；浏览器电脑处于其它时区也不会错位。修改系统时区后页面会在下一次 30 秒刷新时自动跟随。页面每 5 秒刷新状态，滚动位置与折叠状态在刷新后保持。
 
 <details>
 <summary><b>⚙️ 进阶：从源码编译二进制 & 扩展架构矩阵（点击展开）</b></summary>
