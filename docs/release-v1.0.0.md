@@ -10,9 +10,11 @@
 >
 > 升级后请清 LuCI 缓存并强制刷新页面：`rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*`。
 
+> **CI 优化：** 同一 arch 下不同发行线打出的 apk 对设备是等价的（静态 musl 二进制，不链接目标系统 libc），旧矩阵的 3 arch × 3 发行线 = 9 次 SDK 编译已合并为**每架构 1 次**。本次 Release 只有 **3 个通用 apk**，文件名不再带发行线后缀。
+
 ## 资产
 
-按「包架构 × 发行线」共 9 个 apk，文件名 `atomdns-1.0.0-r5-<arch>-<distro>.apk`：
+每个包架构 1 个通用 apk，共 3 个，文件名 `atomdns-1.0.0-r5-<arch>.apk`：
 
 | `<arch>` | 适用平台 |
 | --- | --- |
@@ -20,8 +22,7 @@
 | `aarch64_cortex-a53` | mediatek/filogic、qualcommax 等 |
 | `aarch64_generic` | rockchip/armv8、armsr/armv8 等通用 arm64 |
 
-`<distro>` 为 `openwrt-25.12`、`openwrt-snapshot`、`immortalwrt-25.12`，
-只表示用哪套 SDK 打包，内容是同一份静态 musl 二进制；同 arch 的包可跨发行线安装。
+统一用 OpenWrt 25.12 SDK 打包（apk-tools 3.x），兼容 `openwrt-25.12`、`openwrt-snapshot`、`immortalwrt-25.12`；只要设备 `DISTRIB_ARCH` 与 `<arch>` 一致即可安装，无需按发行线挑选文件。
 
 - 每个 apk 均为单包（程序 + 默认配置 + procd 服务 + LuCI 页面 + 接管脚本）
 - `SHA256SUMS` — 全部 apk 的校验和
@@ -32,16 +33,16 @@
 
 - 程序：上游 [AtomDNS](https://github.com/jasonxtt/atomdns) **v0.7.1** 源码
 - 工具链：**rustup 官方 Rust 1.96.0** + `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl` + `cargo-zigbuild`（静态 musl）
-- 打包：OpenWrt / ImmortalWrt apk SDK（apk-tools 3.x，amd64 + arm64 共 3 个包架构），**不编译 Rust**
+- 打包：OpenWrt 25.12 apk SDK（apk-tools 3.x，每架构 1 次，共 3 次），**不编译 Rust**
 - 版本号：程序与 WebUI 清单均注入 `v1.0.0`
 
 ## 安装
 
 ```sh
 # 先查设备包架构：grep -m1 DISTRIB_ARCH /etc/openwrt_release
-scp atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk root@<router>:/tmp/
+scp atomdns-1.0.0-r5-aarch64_cortex-a53.apk root@<router>:/tmp/
 ssh root@<router>
-apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk
+apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53.apk
 ```
 
 安装后：DNS 监听 `5335`（UDP/TCP），WebUI `http://<router>:9099/`，

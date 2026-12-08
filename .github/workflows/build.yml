@@ -4,9 +4,12 @@ name: Build OpenWrt APK (amd64 / arm64)
 # 不产出 opkg/ipk（24.10 及更早），也不打 mips / armv7 等 32 位架构。
 #
 # 流程：先按 CPU 架构编出静态 musl 二进制（amd64 / arm64 各一次），
-# 再用各平台 SDK 打包 —— 同一份 arm64 二进制在不同 SDK 下打出不同 arch 的 apk。
+# 再按包架构用 OpenWrt 25.12 SDK 打包（每个 arch 只打一次）。
+# apk 内是静态 musl 二进制，不链接目标系统 libc，同一 arch 的包对
+# OpenWrt 25.12 / SNAPSHOT / ImmortalWrt 25.12 通用，不需要按发行线
+# 重复下载 SDK、重复编译（旧矩阵是 3 arch × 3 distro = 9 次）。
 #
-# 平台矩阵放在 .github/matrix.json，不要再往本文件里塞 arch 名单。
+# 平台矩阵与兼容发行线放在 .github/matrix.json，不要再往本文件里塞 arch 名单。
 
 on:
   push:
@@ -41,12 +44,11 @@ env:
   RUST_TOOLCHAIN: '1.96.0'
   ZIGLANG_VERSION: '0.17.1'
   CARGO_ZIGBUILD_VERSION: '0.24.1'
-  # 发行线：OpenWrt 25.12 最新正式版 + SNAPSHOT，以及 ImmortalWrt 25.12。
-  # 三者都是 apk，同一平台的包架构名一致。升级小版本只改这里。
-  # SDK URL 由 .github/matrix.json 的 sdk_base_template 用 @变量@ 展开，
+  # 打包用的 SDK：OpenWrt 25.12 最新正式版。产物是通用 apk，
+  # 兼容发行线登记在 .github/matrix.json 的 compatible，不参与编译。
+  # SDK URL 由 sdk_base_template 用 @OPENWRT_RELEASE@ 展开，
   # 这里只留版本号一处（旧版把整串 URL 也写了一遍，升级小版本容易漏改）。
   OPENWRT_RELEASE: '25.12.6'
-  IMMORTALWRT_RELEASE: '25.12.2'
   # 复现构建的缺省时间基准（2026-11-10 UTC）；有 head_commit 时由 prepare 折算成
   # epoch 并经 job 输出下发，见 needs.prepare.outputs.epoch
   SOURCE_DATE_EPOCH: '1794268800'
@@ -149,7 +151,7 @@ jobs:
             echo "::warning::Makefile 的 PKG_VERSION?=${MV}，本次 tag 是 ${V}；构建时会以 tag 为准"
           fi
 
-      - name: Build platform x distro matrix
+      - name: Build platform matrix (one SDK, one build per arch)
         id: plan
         shell: bash
         run: |
@@ -158,23 +160,26 @@ jobs:
           import json, os
 
           spec = json.load(open(".github/matrix.json", encoding="utf-8"))
+          sdk = spec["sdk"]
+          base = sdk.get("sdk_base", "")
+          if not base and sdk.get("sdk_base_template"):
+              var = sdk.get("release_var", "")
+              ver = os.environ.get(var, "")
+              if not ver:
+                  raise SystemExit(f"缺少环境变量 {var}（{sdk['source']}）")
+              base = sdk["sdk_base_template"].replace(f"@{var}@", ver)
+          if not base:
+              raise SystemExit(f"{sdk['source']} 既没有 sdk_base 也没有 sdk_base_template")
+
+          # 每个包架构只打一次：静态 musl 二进制不依赖发行线，
+          # 同一 arch 的 apk 对所有 compatible 发行线通用。
           platforms = [p for p in spec["platform"] if p.get("enabled", True) is not False]
           rows = []
           for p in platforms:
-              for d in spec["distro"]:
-                  base = d.get("sdk_base", "")
-                  if not base and d.get("sdk_base_template"):
-                      var = d.get("release_var", "")
-                      ver = os.environ.get(var, "")
-                      if not ver:
-                          raise SystemExit(f"缺少环境变量 {var}（{d['source']}）")
-                      base = d["sdk_base_template"].replace(f"@{var}@", ver)
-                  if not base:
-                      raise SystemExit(f"{d['source']} 既没有 sdk_base 也没有 sdk_base_template")
-                  row = {k: v for k, v in p.items() if not k.startswith("_")}
-                  row["source"] = d["source"]
-                  row["sdk_base"] = base
-                  rows.append(row)
+              row = {k: v for k, v in p.items() if not k.startswith("_")}
+              row["source"] = sdk["source"]
+              row["sdk_base"] = base
+              rows.append(row)
           if not rows:
               raise SystemExit("matrix 为空：检查 .github/matrix.json 的 enabled 标记")
           print(json.dumps({"include": rows}, ensure_ascii=False))
@@ -185,7 +190,7 @@ jobs:
             echo
             echo "JSON"
           } >> "$GITHUB_OUTPUT"
-          python3 -c 'import json; d=json.load(open("/tmp/matrix.json")); print(len(d["include"]), "package combos")'
+          python3 -c 'import json; d=json.load(open("/tmp/matrix.json")); print(len(d["include"]), "package targets (one SDK per arch)")'
 
       - name: Show plan
         shell: bash
@@ -284,7 +289,7 @@ jobs:
           if-no-files-found: error
 
   package:
-    name: ${{ matrix.source }} · ${{ matrix.arch }}
+    name: Package ${{ matrix.arch }}
     needs: [prepare, binary]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -326,14 +331,14 @@ jobs:
           echo "$HASH  atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" \
             > "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz.sha256"
           {
-            echo "### ${ARCH} 源包（${{ matrix.source }}）"
+            echo "### ${ARCH} 源包 / 通用 apk（SDK: ${{ matrix.source }}）"
             echo
             echo "- sha256: \`$HASH\`"
             echo "- 体积：$(du -h "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # --- OpenWrt / ImmortalWrt SDK: packaging only (no Rust inside OpenWrt) ---
-      - name: Download and verify the ${{ matrix.source }} SDK
+      - name: Download and verify the ${{ matrix.source }} SDK (shared by all distros)
         shell: bash
         run: |
           set -euo pipefail
@@ -397,7 +402,9 @@ jobs:
           }
           mkdir -p "$GITHUB_WORKSPACE/dist"
           NAME=$(basename "$APK" .apk)
-          cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}-${{ matrix.source }}.apk"
+          # 通用 apk：文件名只带 arch，不带发行线后缀（同一份包可装到
+          # OpenWrt 25.12 / SNAPSHOT / ImmortalWrt 25.12）。
+          cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}.apk"
 
       - name: Write checksums
         shell: bash
@@ -411,7 +418,7 @@ jobs:
       - name: Upload apk artifact
         uses: actions/upload-artifact@v7
         with:
-          name: atomdns-apk-${{ matrix.arch }}-${{ matrix.source }}
+          name: atomdns-apk-${{ matrix.arch }}
           path: |
             dist/*.apk
             dist/*.tar.gz
@@ -448,8 +455,9 @@ jobs:
           find dist -maxdepth 1 -name 'SHA256SUMS' -delete
           ( cd dist && sha256sum *.apk | sort -k2 > SHA256SUMS )
 
-          # 2) 源包按 arch 去重：同一 arch 的三条发行线是同一份 tar.gz。
-          #    只保留内容与自带 sha256 一致的副本。
+          # 2) 源包按 arch 去重：每个 arch 只有一份 tar.gz（旧矩阵里
+          #    同一 arch 的三条发行线会各带一份）。只保留内容与自带
+          #    sha256 一致的副本。
           shopt -s nullglob
           rm -rf /tmp/srcpick && mkdir -p /tmp/srcpick
           for meta in dist/*.tar.gz.sha256; do

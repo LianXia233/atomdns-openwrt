@@ -34,6 +34,16 @@
 - `atomdns-configctl`：新增 `clear-logs`，只清空 `@APP` 来源的应用日志文件（`log_files()` 找到的路径 + `/tmp/atomdns.log` / `/tmp/mosdns.log`），跳过符号链接，用截断保证应用持有的 fd 仍可继续写；**不动 `logread` 系统日志**（OpenWrt 没有只清单服务日志的安全接口）。
 - `overview.js`：日志区新增「清除应用日志」按钮，点击先二次确认（日志不可恢复），成功后立即 `loadStatus(true)` 重取，不必等 30 秒轮询。现有 `rpcd/acl.d` 已放行 `atomdns-configctl` 的 exec，无需改 ACL。
 
+### 5. CI 优化：去掉按发行线的重复编译
+
+旧矩阵是 `3 个 arch × 3 条发行线 = 9` 个 package job，每个 job 都要下载一整套 SDK 并打包；但 `openwrt-25.12 · aarch64_cortex-a53` 与 `immortalwrt-25.12 · aarch64_cortex-a53` 装的是**同一份静态 musl 二进制 + 同一份源包**，不链接目标系统 libc，对设备是等价的（旧 Release 里同 arch 两条正式线的 apk 体积也完全一致）。
+
+- `.github/matrix.json`：`distro` 数组拆成 `sdk`（唯一用于打包的 OpenWrt 25.12 SDK）与 `compatible`（仅登记验证过可安装的发行线，纯文档，不进入构建矩阵）。
+- `.github/workflows/build.yml`：prepare 的矩阵生成去掉发行线笛卡尔积，从 9 行降到 3 行；job 名、SDK 下载步骤、artifact 名去掉发行线；apk 产物改名为不带发行线后缀的通用命名 `atomdns-<ver>-rN-<arch>.apk`；`IMMORTALWRT_RELEASE` 环境变量不再需要，已删除。
+- 文档（README / Pages / 两份 release notes）同步：Release 现在只有 **3 个通用 apk + 3 个源包 + 两份校验和**，安装时按 `DISTRIB_ARCH` 选文件即可。
+
+效果：SDK 下载与打包次数 **9 → 3**，Release 资产 **9 个 apk → 3 个通用 apk**；`compatible` 以后可以随便加发行线，不会增加编译次数。
+
 ## 验证记录（本地沙盒）
 
 | 项 | 结果 |
@@ -50,6 +60,8 @@
 | `clear-logs` 功能测试 | 临时目录造日志 → 清空成功，系统日志未触碰，符号链接被跳过 |
 | `build-bundle.sh` 默认 ARCH | 产出 `atomdns-openwrt-1.0.0-aarch64_cortex-a53.tar.gz`，ELF 校验通过 |
 | 矩阵外架构告警 | 传入自定义架构时打印预期告警，脚本仍可打包 |
+| 新矩阵生成脚本 | 用真实 `matrix.json` + `OPENWRT_RELEASE` 跑 prepare 的 Python 片段，输出 3 行（x86_64 / aarch64_cortex-a53 / aarch64_generic），每行 `sdk_base` 正确展开；`enabled:false` 的两条未进入矩阵 |
+| workflow 静态检查 | YAML 可由 `yaml.safe_load` 解析；`build.yml` / `matrix.json` 里发行线维度的构建引用（旧版本变量、笛卡尔积、带发行线后缀的产物名）已全部移除 |
 
 限制：沙盒无 OpenWrt SDK，未跑真实 `package/atomdns/compile`；LuCI 按钮为浏览器端行为，只做了语法与逻辑核对，未在真机点击验证。
 

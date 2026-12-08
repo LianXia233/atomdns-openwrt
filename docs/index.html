@@ -275,7 +275,7 @@
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-2 flex items-center justify-between text-left">
           <div class="flex items-center gap-2.5 px-2 overflow-x-auto text-xs font-mono text-slate-800">
             <span class="text-slate-400 select-none">#</span>
-            <span id="quick-cmd" class="whitespace-nowrap">apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk</span>
+            <span id="quick-cmd" class="whitespace-nowrap">apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53.apk</span>
           </div>
           <button onclick="copyToClipboard('quick-cmd', this)" class="shrink-0 flex items-center gap-1 text-xs font-medium px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors">
             <svg class="w-3.5 h-3.5 copy-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -782,9 +782,9 @@
             <span class="w-7 h-7 rounded-full bg-brand-600 text-white font-bold text-xs flex items-center justify-center">1</span>
             <h3 class="text-base font-bold text-slate-900">下载并传输 APK 安装包到路由器</h3>
           </div>
-          <p class="text-xs text-slate-600 mb-3">从 Release 页面下载最新的 <code class="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-800">atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk</code>，通过 scp 上传至软路由 <code class="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-800">/tmp/</code>：</p>
+          <p class="text-xs text-slate-600 mb-3">从 Release 页面下载最新的 <code class="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-800">atomdns-1.0.0-r5-aarch64_cortex-a53.apk</code>，通过 scp 上传至软路由 <code class="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-800">/tmp/</code>：</p>
           <div class="code-block bg-slate-900 rounded-xl p-3.5 relative group">
-            <pre class="text-xs font-mono text-slate-100 overflow-x-auto"><code id="code-step1">scp atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk root@192.168.1.1:/tmp/</code></pre>
+            <pre class="text-xs font-mono text-slate-100 overflow-x-auto"><code id="code-step1">scp atomdns-1.0.0-r5-aarch64_cortex-a53.apk root@192.168.1.1:/tmp/</code></pre>
             <button onclick="copyToClipboard('code-step1', this)" class="copy-chip absolute top-2.5 right-2.5 text-xs text-slate-400 hover:text-white bg-slate-800 px-2 py-1 rounded transition-colors">复制</button>
           </div>
         </div>
@@ -798,7 +798,7 @@
           <p class="text-xs text-slate-600 mb-3">SSH 登录路由器，使用 apk-tools 执行安装（自建包带 <code class="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-800">--allow-untrusted</code>）：</p>
           <div class="code-block bg-slate-900 rounded-xl p-3.5 relative group">
             <pre class="text-xs font-mono text-slate-100 overflow-x-auto"><code id="code-step2">ssh root@192.168.1.1
-apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk</code></pre>
+apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53.apk</code></pre>
             <button onclick="copyToClipboard('code-step2', this)" class="copy-chip absolute top-2.5 right-2.5 text-xs text-slate-400 hover:text-white bg-slate-800 px-2 py-1 rounded transition-colors">复制</button>
           </div>
           <div class="mt-4 p-3.5 bg-blue-50/60 rounded-xl border border-blue-100 text-xs text-slate-700 leading-relaxed">
@@ -859,6 +859,7 @@ uci commit dhcp
               <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Latest</span>
             </div>
             <p class="text-xs text-slate-500 mt-1">内置 AtomDNS v0.7.1 核心 · 架构 x86_64 / aarch64_cortex-a53 / aarch64_generic · musl 静态二进制</p>
+            <p class="text-xs text-slate-500 mt-1">每架构 1 个通用 apk，适配 OpenWrt 25.12 / SNAPSHOT 与 ImmortalWrt 25.12，无需按发行线分别下载</p>
           </div>
           <a href="https://github.com/LianXia233/atomdns-openwrt/releases" target="_blank" class="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 hover:text-brand-800 bg-blue-50 px-3.5 py-2 rounded-xl transition-colors self-start">
             <span>浏览所有 Releases</span>
@@ -875,7 +876,7 @@ uci commit dhcp
               </div>
               <div>
                 <div class="font-bold text-slate-900 text-sm flex items-center gap-2">
-                  <span>atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk</span>
+                  <span>atomdns-1.0.0-r5-aarch64_cortex-a53.apk</span>
                   <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">~6.9 MB</span>
                 </div>
                 <div class="text-xs text-slate-500 mt-1 font-mono break-all">
@@ -887,7 +888,7 @@ uci commit dhcp
               <a href="https://github.com/LianXia233/atomdns-openwrt/releases/download/v1.0.0/SHA256SUMS" target="_blank" class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 transition-colors">
                 查看校验和
               </a>
-              <a href="https://github.com/LianXia233/atomdns-openwrt/releases/download/v1.0.0/atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition-colors flex items-center gap-1">
+              <a href="https://github.com/LianXia233/atomdns-openwrt/releases/download/v1.0.0/atomdns-1.0.0-r5-aarch64_cortex-a53.apk" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-brand-600 hover:bg-brand-700 text-white shadow-sm transition-colors flex items-center gap-1">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
                 <span>下载 APK</span>
               </a>

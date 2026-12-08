@@ -55,14 +55,14 @@ grep -m1 'DISTRIB_ARCH' /etc/openwrt_release
 
 前往 [Releases](https://github.com/LianXia233/atomdns-openwrt/releases) 下载对应 `.apk`：
 
-| `DISTRIB_ARCH` | 典型平台 / 设备 | 对应资产后缀 |
+| `DISTRIB_ARCH` | 典型平台 / 设备 | 对应资产 |
 | --- | --- | --- |
-| `x86_64` | x86_64 软路由、虚拟机、NAS | `*-x86_64-<发行线>.apk` |
-| `aarch64_cortex-a53` | MediaTek Filogic（MT7981/7986）、Qualcommax | `*-aarch64_cortex-a53-<发行线>.apk` |
-| `aarch64_generic` | Rockchip/ARMv8、armsr/ARMv8、BCM4908 等通用 arm64 | `*-aarch64_generic-<发行线>.apk` |
+| `x86_64` | x86_64 软路由、虚拟机、NAS | `*-x86_64.apk` |
+| `aarch64_cortex-a53` | MediaTek Filogic（MT7981/7986）、Qualcommax | `*-aarch64_cortex-a53.apk` |
+| `aarch64_generic` | Rockchip/ARMv8、armsr/ARMv8、BCM4908 等通用 arm64 | `*-aarch64_generic.apk` |
 
 > [!TIP]
-> 发行线可选 `openwrt-25.12`、`openwrt-snapshot`、`immortalwrt-25.12`。三者均采用 `apk-tools` 3.x，同架构 `.apk` 内置的静态二进制一致。
+> 每个架构只有**一个通用 apk**，文件名不带发行线后缀。包内是静态 musl 二进制，不链接目标系统 libc，用 OpenWrt 25.12 SDK 打包后可在 `openwrt-25.12`、`openwrt-snapshot`、`immortalwrt-25.12` 上安装（三者均为 `apk-tools` 3.x、同架构名一致）。CI 不再按发行线重复编译。
 
 ### 2. 安装、升级与卸载
 
@@ -225,7 +225,7 @@ LuCI 概览页的应用日志时间按**路由器自身的系统时区**（`/etc
 <summary><b>⚙️ 进阶：从源码编译二进制 & 扩展架构矩阵（点击展开）</b></summary>
 
 - **从源码编译上游二进制**：使用 `rustup`（`1.96.0`）+ `cargo-zigbuild` 浅克隆 `jasonxtt/atomdns` 对应 tag 并核对 commit 哈希后编译 `atomdns-native-host`。
-- **扩展架构与发行线**：构建矩阵统一维护在 [`.github/matrix.json`](.github/matrix.json)，在 `platform` 中新增条目（已预置 `aarch64_cortex-a72` / `aarch64_cortex-a76` 样例，`enabled: true` 即可启用）或在 `distro` 中追加发行线即可。
+- **扩展架构**：构建矩阵统一维护在 [`.github/matrix.json`](.github/matrix.json)，在 `platform` 中新增条目即可（已预置 `aarch64_cortex-a72` / `aarch64_cortex-a76` 样例，`enabled: true` 即可启用）。每个 arch 只用 `sdk` 指定的一套 SDK 打一次通用 apk；要登记新的兼容发行线，往 `compatible` 追加字符串即可，不会增加编译次数。
 - **离线组装源包**：本地执行 `build-bundle.sh` 时可传入 `UPDATE_RULES=0` 跳过在线更新 SRS 规则。
 
 </details>
@@ -237,7 +237,7 @@ LuCI 概览页的应用日志时间按**路由器自身的系统时区**（`/etc
 ```text
 atomdns-openwrt/
 ├── .github/
-│   ├── matrix.json                                     # 平台架构 × 发行线构建矩阵
+│   ├── matrix.json                                     # 平台架构 + 打包 SDK + 兼容发行线
 │   └── workflows/build.yml                             # CI：lint → prepare → binary → package → release
 ├── config-extra/
 │   └── whitelist.txt                                   # 构建期追加的直连域名白名单
