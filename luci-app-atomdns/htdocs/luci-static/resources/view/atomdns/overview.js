@@ -45,6 +45,11 @@ var AUX_INSTANCES = { takeover: true, watchdog: true };
 
 var HEAVY_EVERY = 6;    /* 5s × 6 = 30s 才取一次日志与 schema */
 
+/* 视图版本戳：每次修改本文件后递增，便于确认浏览器加载的不是旧缓存。
+ * LuCI 自身用 apk 数据库 mtime 作为 luci.js?v= 的资源版本；用 apk 安装会
+ * 自动刷新，SFTP 热更新不会，届时需 touch /lib/apk/db/installed 让戳变化。 */
+var VIEW_STAMP = '20261208.4';
+
 function sh(path, args) {
 	return fs.exec(path, args || []).then(function(res) {
 		return { code: res.code, stdout: res.stdout || '', stderr: res.stderr || '' };
@@ -776,7 +781,14 @@ return view.extend({
 			];
 
 			var header = E('div', { 'class': 'cbi-section' }, [
-				E('h3', {}, 'AtomDNS'),
+				E('h3', {}, [
+					'AtomDNS ',
+					E('small', {
+						'title': '视图版本戳；若页面行为与预期不符，请确认浏览器未使用旧缓存',
+						'style': 'font-size:11px;font-weight:normal;color:#888;' +
+							'margin-left:6px;cursor:help'
+					}, 'ui ' + VIEW_STAMP)
+				]),
 				E('p', { 'style': 'margin:4px 0 10px;color:#666;font-size:13px' },
 					'MosDNS 兼容的 DNS 分流器，附带缓存、路由学习与查询审计。'),
 				E('div', {

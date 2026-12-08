@@ -134,6 +134,10 @@ atomdns-configctl logs 50
 atomdns-configctl set-port 5335
 atomdns-configctl set-dns-mode realip
 atomdns-configctl set-socks 127.0.0.1:5330
+
+# LuCI 视图版本戳：读取当前戳，或在热更新 JS 后刷新原生缓存戳
+atomdns-configctl ui-stamp
+atomdns-configctl bump-stamp
 ```
 
 </details>
@@ -222,6 +226,8 @@ make PKG_VERSION=1.0.0 ATOMDNS_ARCH=aarch64_cortex-a53 \
 编译产物位于 `<sdk>/bin/packages/<arch>/*/atomdns-*.apk`；在 `make menuconfig` 中位于 **LuCI → Applications → atomdns**。
 
 LuCI 概览页把系统日志与应用日志合并为一条按时间排序的时间线，终端风格展示，时间戳统一为 `YYYY-MM-DD HH:MM:SS` 完整日期。应用日志时间按**路由器自身的系统时区**（`/etc/config/system` 的 `zonename`）换算，与系统日志同口径；浏览器电脑处于其它时区也不会错位。修改系统时区后页面会在下一次 30 秒刷新时自动跟随。页面每 5 秒刷新状态，滚动位置与折叠状态在刷新后保持。
+
+页面标题旁的 `ui <版本戳>` 用于确认浏览器加载的是最新视图。LuCI 以 `luci.js?v=<版本>-<apk 数据库 mtime>` 作为所有模块 JS 的缓存戳：通过 `apk` 安装/升级会自动刷新；若直接替换了 `overview.js`（热更新），需执行 `atomdns-configctl bump-stamp` 刷新该戳，浏览器下次访问即可拉到新 JS，无需手动清缓存。
 
 <details>
 <summary><b>⚙️ 进阶：从源码编译二进制 & 扩展架构矩阵（点击展开）</b></summary>

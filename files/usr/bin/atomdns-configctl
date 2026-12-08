@@ -251,6 +251,28 @@ commit_synced() {
 	rm -f "$backup" "$ui_bak" "$ui_tmp"
 }
 
+# LuCI 视图的源码位置与原生资源戳来源。
+# luci.js?v=<luci版本>-<apk db mtime>，所有模块 JS 自动继承；apk 安装会刷新
+# mtime，SFTP 热更新不会。bump-stamp 只 touch 该文件，让浏览器重新拉取 JS。
+UI_VIEW=/www/luci-static/resources/view/atomdns/overview.js
+APK_DB=/lib/apk/db/installed
+
+ui_stamp() {
+	stamp=$(awk -F"'" '/^var VIEW_STAMP/ { print $2; exit }' "$UI_VIEW" 2>/dev/null)
+	# BusyBox 无 stat；date -r 是 OpenWrt 上的通用取法，%Y 作 GNU 兜底。
+	apkmtime=0
+	if [ -f "$APK_DB" ]; then
+		apkmtime=$(date -r "$APK_DB" +%s 2>/dev/null || stat -c %Y "$APK_DB" 2>/dev/null || echo 0)
+	fi
+	printf '{"view":"%s","apk_mtime":"%s"}\n' "${stamp:-unknown}" "${apkmtime:-0}"
+}
+
+bump_stamp() {
+	[ -f "$APK_DB" ] || { echo "no apk database" >&2; exit 1; }
+	touch "$APK_DB" || exit 1
+	ui_stamp
+}
+
 case "${1:-}" in
 	get)
 		printf '{"port":"%s","mode":"%s","socks":"%s","override":%s}\n' \
@@ -267,6 +289,12 @@ case "${1:-}" in
 		;;
 	clear-logs)
 		clear_logs
+		;;
+	ui-stamp)
+		ui_stamp
+		;;
+	bump-stamp)
+		bump_stamp
 		;;
 	set-port)
 		case "${2:-}" in ''|*[!0-9]*) echo "bad port" >&2; exit 2 ;; esac
@@ -323,7 +351,7 @@ case "${1:-}" in
 		commit_synced "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$s" ui_drop_proxy || exit 1
 		;;
 	*)
-		echo "usage: $0 get|schema|tz|logs [N]|clear-logs|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2
+		echo "usage: $0 get|schema|tz|logs [N]|clear-logs|ui-stamp|bump-stamp|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2
 		exit 2
 		;;
 esac
