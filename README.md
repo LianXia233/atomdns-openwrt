@@ -189,25 +189,37 @@ cd atomdns-openwrt
 curl -fsSLO https://github.com/jasonxtt/atomdns/releases/download/v0.7.1/config_rust.zip
 echo "4a610c1477571f11dd0136ac9738cdbcc33050d125a9ad20d0a2ac8adc9a4868  config_rust.zip" | sha256sum -c -
 
-# ARCH 需与目标 SDK 架构一致（如 x86_64 / aarch64_cortex-a53 / aarch64_generic）
-ARCH=x86_64 VERSION=1.0.0 ./build-bundle.sh /path/to/atomdns-linux-amd64-musl.tar.gz config_rust.zip dist
+# ARCH 必须与目标 SDK 的 ARCH_PACKAGES 一致（x86_64 / aarch64_cortex-a53 /
+# aarch64_generic ...）；缺省 aarch64_cortex-a53，脚本会检查是否在发布矩阵内。
+ARCH=aarch64_cortex-a53 VERSION=1.0.0 ./build-bundle.sh /path/to/atomdns-linux-arm64.tar.gz config_rust.zip dist
 ```
 
 - **方式 B：下载源包**：从 [Releases](https://github.com/LianXia233/atomdns-openwrt/releases) 下载对应架构的 `atomdns-openwrt-<version>-<arch>.tar.gz` 与 `SOURCE_SHA256SUMS`。
+
+> ⚠️ **mt7986a / mediatek-filogic 请用 `aarch64_cortex-a53`**。Release 只有 `aarch64_cortex-a53` / `aarch64_generic` / `x86_64` 三种源包，**没有裸 `aarch64`**，用它会得到 404（[Issue #1](https://github.com/LianXia233/atomdns-openwrt/issues/1)）。`Makefile` 现在默认从 SDK 的 `ARCH_PACKAGES` 自动推导，一般无需手动指定。
 
 ### 2. 放入 OpenWrt SDK 编译
 
 ```sh
 mkdir -p <sdk>/package/atomdns
 cp Makefile <sdk>/package/atomdns/Makefile
-cp dist/atomdns-openwrt-1.0.0-x86_64.tar.gz <sdk>/dl/
+cp dist/atomdns-openwrt-1.0.0-aarch64_cortex-a53.tar.gz <sdk>/dl/
+cp SOURCE_SHA256SUMS <sdk>/dl/     # 方式 B 下载的文件；Makefile 会自动取哈希
 
 cd <sdk> && make defconfig
-HASH=$(sha256sum dl/atomdns-openwrt-1.0.0-x86_64.tar.gz | cut -d" " -f1)
-make PKG_VERSION=1.0.0 ATOMDNS_ARCH=x86_64 PKG_HASH="$HASH" package/atomdns/compile V=s
+make PKG_VERSION=1.0.0 package/atomdns/compile V=s
+```
+
+`PKG_HASH` 会自动从 `<sdk>/dl/SOURCE_SHA256SUMS` 里匹配对应源包的那一行读取，下载完整性校验照常生效；本地自组源包时也可用 `build-bundle.sh` 打印的 sha256 显式传入：
+
+```sh
+make PKG_VERSION=1.0.0 ATOMDNS_ARCH=aarch64_cortex-a53 \
+     PKG_HASH=<build-bundle.sh 打印的值> package/atomdns/compile V=s
 ```
 
 编译产物位于 `<sdk>/bin/packages/<arch>/*/atomdns-*.apk`；在 `make menuconfig` 中位于 **LuCI → Applications → atomdns**。
+
+LuCI 概览页的应用日志时间按**路由器自身的系统时区**（`/etc/config/system` 的 `zonename`）显示，与「接管与服务」的系统日志同口径；在浏览器电脑处于其它时区时也不会错位。修改系统时区后页面会在下一次 30 秒刷新时自动跟随。
 
 <details>
 <summary><b>⚙️ 进阶：从源码编译二进制 & 扩展架构矩阵（点击展开）</b></summary>

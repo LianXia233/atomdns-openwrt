@@ -43,6 +43,21 @@ schema() {
 	printf '{"required":"%s","applied":"%s"}\n' "$req" "$app"
 }
 
+# 给 LuCI 页面报路由器自己的时区，应用日志按它换算，而不是按浏览
+# 器所在电脑的时区（两者可能不在同一个时区，日志时间会对不上 syslog）。
+# date +%z 直接反映系统当前生效的本地时区（含 /etc/config/system 里改过
+# 的 zonename 与 DST），前端拿数值偏移即可，不必依赖浏览器的 IANA 库。
+tz() {
+	off=$(date +%z 2>/dev/null)
+	case "$off" in
+		[+-][0-9][0-9][0-9][0-9]|[+-][0-9][0-9]:[0-9][0-9]) ;;
+		*) off='' ;;
+	esac
+	# zonename 仅用于页面展示，取不到不影响换算。
+	name=$(uci get system.@system[0].zonename 2>/dev/null || true)
+	printf 'offset=%s\nname=%s\n' "$off" "$name"
+}
+
 # 应用自己写的日志文件：先从配置里找（file/path 类字段），再退回已知位置。
 # 以前只 tail /tmp/mosdns.log，上游改日志名之后就长期显示“暂无”。
 log_files() {
@@ -66,6 +81,29 @@ logs() {
 		[ -f "$f" ] || continue
 		tail -n "$n" "$f" 2>/dev/null && break
 	done
+}
+
+# 只清应用自己写的文件（@APP 来源）。@SERVICE 来自 logread，OpenWrt 没有
+# 只清单个服务日志的安全接口，清整机会把别的日志一起删掉，所以不动它。
+# 用截断而不是删除，应用持有的 fd 仍能继续写；若上游日志库自己维护写
+# 偏移（非 O_APPEND），文件开头可能短暂出现空洞，重启服务即恢复正常。
+clear_logs() {
+	cleared=0
+	for f in $(log_files) /tmp/atomdns.log /tmp/mosdns.log; do
+		[ -f "$f" ] || continue
+		# 路径已由 log_files() 限制为 .log 或 /tmp/ 下的绝对路径；
+		# 再挡一次符号链接，避免清空指向别处的链接。
+		if [ -L "$f" ]; then
+			continue
+		fi
+		if : > "$f" 2>/dev/null; then
+			cleared=$((cleared + 1))
+		else
+			echo "无法清空 $f（只读文件系统或权限不足）" >&2
+			return 1
+		fi
+	done
+	echo "已清空 $cleared 个应用日志文件"
 }
 
 replace_block() {
@@ -115,8 +153,14 @@ case "${1:-}" in
 	schema)
 		schema
 		;;
+	tz)
+		tz
+		;;
 	logs)
 		logs "${2:-60}"
+		;;
+	clear-logs)
+		clear_logs
 		;;
 	set-port)
 		case "${2:-}" in ''|*[!0-9]*) echo "bad port" >&2; exit 2 ;; esac
@@ -173,7 +217,7 @@ case "${1:-}" in
 		commit_file "$SETTINGS" "$SETTINGS.atomdns-bak" set_socks "$s" || exit 1
 		;;
 	*)
-		echo "usage: $0 get|schema|logs [N]|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2
+		echo "usage: $0 get|schema|tz|logs [N]|clear-logs|set-port N|set-dns-mode realip|fakeip|set-socks IP:PORT" >&2
 		exit 2
 		;;
 esac

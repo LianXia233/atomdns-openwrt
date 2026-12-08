@@ -166,6 +166,43 @@ function fmtKB(kb) {
 /* 上一轮的日志/schema，轻量刷新时复用，避免每 5 秒把 logread 全表扫一遍 */
 var lastLogs = '';
 var lastSchema = {};
+/* 路由器系统时区：configctl tz 返回 offset=±HHMM 与 name=IANA 名。
+ * 应用日志按它换算，和 @SERVICE 的 syslog 同口径；浏览器电脑在别的时区
+ * 也不会把日志时间带偏。命令偶发失败时保留上一次的值。 */
+var lastTz = { offset: null, name: '' };
+
+function parseTz(text) {
+	var out = { offset: null, name: '' };
+
+	(text || '').split('\n').forEach(function(line) {
+		var m = /^offset=([+-]\d{2}):?(\d{2})$/.exec(line.trim());
+
+		if (m) {
+			var minutes = parseInt(m[1].slice(1), 10) * 60 + parseInt(m[2], 10);
+			out.offset = m[1].charAt(0) === '-' ? -minutes : minutes;
+			return;
+		}
+
+		m = /^name=(.*)$/.exec(line.trim());
+		if (m)
+			out.name = m[1];
+	});
+
+	return out;
+}
+
+function tzLabel(offset, name) {
+	if (name)
+		return name;
+
+	if (offset == null)
+		return '浏览器本地时区（未取到系统时区）';
+
+	var sign = offset < 0 ? '-' : '+';
+	var abs = Math.abs(offset);
+
+	return 'UTC' + sign + pad2(Math.floor(abs / 60)) + ':' + pad2(abs % 60);
+}
 
 function loadStatus(heavy) {
 	var jobs = {
@@ -183,6 +220,8 @@ function loadStatus(heavy) {
 	if (heavy) {
 		jobs.schema = sh(CFGCTL, [ 'schema' ]);
 		jobs.logs = sh(CFGCTL, [ 'logs', '60' ]);
+		/* 时区几乎不会变，跟日志一起 30s 取一次即可 */
+		jobs.tz = sh(CFGCTL, [ 'tz' ]);
 	}
 
 	var keys = Object.keys(jobs);
@@ -208,7 +247,9 @@ function loadStatus(heavy) {
 			mode: 'relay',
 			cfgctl: {},
 			schemaInfo: lastSchema,
-			logRaw: lastLogs
+			logRaw: lastLogs,
+			tzOffset: lastTz.offset,
+			tzName: lastTz.name
 		};
 
 		if (heavy) {
@@ -216,6 +257,13 @@ function loadStatus(heavy) {
 			status.logRaw = (r.logs && r.logs.stdout) || '';
 			lastSchema = status.schemaInfo;
 			lastLogs = status.logRaw;
+
+			var tz = parseTz((r.tz && r.tz.stdout) || '');
+			if (tz.offset !== null)
+				lastTz = tz;
+
+			status.tzOffset = lastTz.offset;
+			status.tzName = lastTz.name;
 		}
 
 		var dnsctl = json(r.dnsctl && r.dnsctl.stdout, {});
@@ -303,10 +351,30 @@ function badge(text, ok) {
 	}, text);
 }
 
-function formatAppTime(ts) {
-	var m = /^\d{4}-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(ts);
+function pad2(n) { return (n < 10 ? '0' : '') + n; }
 
-	return m ? (m[1] + '-' + m[2] + ' ' + m[3] + ':' + m[4] + ':' + m[5]) : ts;
+/* 应用日志的时间戳是 UTC（ISO 8601，可能带 Z / 带偏移，也可能两者都没有）。
+ * 最早的实现只切片原样显示，在 UTC+8 会整整差 8 小时；@SERVICE 来自
+ * logread 的 syslog，本来就是路由器本地时间，所以只有应用错误/警告/信息偏。
+ *
+ * 默认用 configctl tz 取到的「OpenWrt 系统时区」换算：先用绝对 epoch 加
+ * 路由器偏移，再用 UTC getter 取墙上时间，全程不碰浏览器所在时区。
+ * 取不到系统时区才退回浏览器本地时间（兜底，保证页面不至于显示 NaN）。
+ * 注意：不带时区后缀时 new Date() 会按本地时区解析，必须先补 Z。 */
+function formatAppTime(ts, offsetMinutes) {
+	var d = new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(ts) ? ts : ts + 'Z');
+
+	if (isNaN(d.getTime()))
+		return ts;
+
+	if (offsetMinutes == null)
+		return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' +
+			pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+
+	d = new Date(d.getTime() + offsetMinutes * 60000);
+
+	return pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate()) + ' ' +
+		pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes()) + ':' + pad2(d.getUTCSeconds());
 }
 
 function formatServiceLine(line) {
@@ -330,7 +398,7 @@ function formatServiceLine(line) {
 	return m[1] + ' [' + level + '] ' + source + ' · ' + m[4];
 }
 
-function parseLogs(raw) {
+function parseLogs(raw, offsetMinutes) {
 	var out = { service: [], error: [], warn: [], info: [] };
 	var section = '';
 
@@ -352,7 +420,7 @@ function parseLogs(raw) {
 				return;
 			}
 
-			var body = formatAppTime(m[1]) + ' ' + m[3];
+			var body = formatAppTime(m[1], offsetMinutes) + ' ' + m[3];
 
 			if (m[2] === 'ERROR')
 				out.error.push(body);
@@ -425,6 +493,30 @@ function ctlButton(label, command, style, context, after) {
 	}, label);
 }
 
+function clearLogsButton(context, after) {
+	return E('button', {
+		'class': 'btn cbi-button cbi-button-reset',
+		'click': ui.createHandlerFn(context, function() {
+			/* 日志是排障依据，清空不可恢复，先挡一次误点 */
+			if (!window.confirm('确定清除应用日志吗？此操作不可恢复。'))
+				return Promise.resolve();
+
+			return sh(CFGCTL, [ 'clear-logs' ]).then(function(result) {
+				if (result.code !== 0)
+					throw new Error((result.stderr || result.stdout ||
+						('exit ' + result.code)).trim());
+
+				ui.addTimeLimitedNotification(null, E('p', {}, '应用日志已清除'), 2500, 'info');
+
+				/* 立刻重取一次日志，不必等下一个 30s 重刷新周期 */
+				return after();
+			}).catch(function(err) {
+				ui.addNotification(null, E('p', {}, '清除日志失败：' + err.message), 'error');
+			});
+		})
+	}, '清除应用日志');
+}
+
 function field(label, control) {
 	return E('div', { 'class': 'cbi-value' }, [
 		E('label', { 'class': 'cbi-value-title' }, label),
@@ -448,6 +540,10 @@ return view.extend({
 
 		function refresh() {
 			return loadStatus(false).then(draw);
+		}
+
+		function refreshLogs() {
+			return loadStatus(true).then(draw);
 		}
 
 		function saveAdvanced() {
@@ -611,11 +707,19 @@ return view.extend({
 				E('table', { 'class': 'table' }, [ E('tbody', {}, rows) ])
 			]);
 
-			var parsed = parseLogs(status.logRaw);
+			var parsed = parseLogs(status.logRaw, status.tzOffset);
 			var logs = E('div', { 'class': 'cbi-section' }, [
 				E('h3', {}, '日志'),
 				E('p', {}, '按来源/级别细分；级别与来源为中文标注，日志正文保持原文。'
+					+ '应用日志时间按 OpenWrt 系统时区（' + tzLabel(status.tzOffset, status.tzName)
+					+ '）换算，与接管与服务的系统日志同口径。'
 					+ '状态每 5 秒刷新，日志与配置 schema 每 30 秒刷新一次。'),
+				E('div', { 'style': 'margin:0 0 12px' }, [
+					clearLogsButton(context, refreshLogs),
+					E('span', {
+						'style': 'margin-left:8px;color:#666;font-size:12px'
+					}, '仅清空应用日志文件；接管与服务（系统日志）保留')
+				]),
 				logBlock('service', '接管与服务', parsed.service),
 				logBlock('error', '应用错误', parsed.error),
 				logBlock('warn', '应用警告', parsed.warn),

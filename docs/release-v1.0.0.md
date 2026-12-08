@@ -2,9 +2,17 @@
 
 首个正式版：把 AtomDNS 打包成单个 OpenWrt apk，带 LuCI 控制台和可逆的 DNS 接管。
 
+> **本次为 v1.0.0 的重新构建（r5）**，已清空旧 Release 并从修复后的 `main` 全量重编。包含 [Issue #1](https://github.com/LianXia233/atomdns-openwrt/issues/1) 的修复：
+> - `Makefile` 按 SDK 的 `ARCH_PACKAGES` 自动推导包架构（mt7986a / mediatek-filogic → `aarch64_cortex-a53`），不再写死矩阵外的 `aarch64`，源包 404 根因消除；
+> - `PKG_HASH` 可从 `<sdk>/dl/SOURCE_SHA256SUMS` 自动按源包名读取，下载校验不再一律跳过；
+> - LuCI 应用日志时间按**路由器系统时区**换算，与「接管与服务」的系统日志同口径；
+> - 日志区新增「清除应用日志」（带二次确认，仅清应用日志、不动系统日志）。
+>
+> 升级后请清 LuCI 缓存并强制刷新页面：`rm -rf /tmp/luci-modulecache /tmp/luci-indexcache*`。
+
 ## 资产
 
-按「包架构 × 发行线」共 9 个 apk，文件名 `atomdns-1.0.0-r3-<arch>-<distro>.apk`：
+按「包架构 × 发行线」共 9 个 apk，文件名 `atomdns-1.0.0-r5-<arch>-<distro>.apk`：
 
 | `<arch>` | 适用平台 |
 | --- | --- |
@@ -31,9 +39,9 @@
 
 ```sh
 # 先查设备包架构：grep -m1 DISTRIB_ARCH /etc/openwrt_release
-scp atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12.apk root@<router>:/tmp/
+scp atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk root@<router>:/tmp/
 ssh root@<router>
-apk add --allow-untrusted /tmp/atomdns-1.0.0-r3-aarch64_cortex-a53-openwrt-25.12.apk
+apk add --allow-untrusted /tmp/atomdns-1.0.0-r5-aarch64_cortex-a53-openwrt-25.12.apk
 ```
 
 安装后：DNS 监听 `5335`（UDP/TCP），WebUI `http://<router>:9099/`，

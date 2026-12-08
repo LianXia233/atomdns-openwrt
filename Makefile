@@ -14,10 +14,11 @@
 #   2) 从本仓库 Release 下载 CI 已构建好的同名源包（每个架构一个，见 SOURCE_SHA256SUMS）。
 #
 # 用法（详见 README.md）：
-#   cp dist/atomdns-openwrt-1.0.0-aarch64.tar.gz <sdk>/dl/
+#   cp dist/atomdns-openwrt-1.0.0-aarch64_cortex-a53.tar.gz <sdk>/dl/
 #   mkdir -p <sdk>/package/atomdns && cp Makefile <sdk>/package/atomdns/Makefile
 #   cd <sdk> && make defconfig
-#   make PKG_VERSION=1.0.0 ATOMDNS_ARCH=aarch64 PKG_HASH=<该源包的 sha256> package/atomdns/compile V=s
+#   make PKG_VERSION=1.0.0 package/atomdns/compile V=s
+# 架构默认由 SDK 的 ARCH_PACKAGES 推导；必要时显式传 ATOMDNS_ARCH / PKG_HASH。
 
 include $(TOPDIR)/rules.mk
 
@@ -26,7 +27,7 @@ PKG_NAME:=atomdns
 # （CI 必须传 PKG_VERSION，否则源包名、Build 目录与 apk 版本都会跟 tag 脱钩）。
 PKG_VERSION?=1.0.0
 # 只改打包脚本/LuCI/配置默认值时递增 PKG_RELEASE，不改 PKG_VERSION。
-PKG_RELEASE?=4
+PKG_RELEASE?=5
 
 PKG_LICENSE:=GPL-3.0-only
 # 源包里带 LICENSE（build-bundle.sh 注入），构建系统会校验该文件存在；
@@ -39,19 +40,37 @@ PKG_MAINTAINER:=LianXia233 <https://github.com/LianXia233>
 # 目标包架构后缀，也是 apk 的 arch（x86_64 / aarch64_cortex-a53 / aarch64_generic /
 # aarch64_cortex-a72 / aarch64_cortex-a76）。CI 用命令行覆盖：
 #   make ATOMDNS_ARCH=<arch> PKG_VERSION=<x.y.z> PKG_HASH=<该源包的 sha256> package/atomdns/compile
-# 本地默认 aarch64。架构名单的唯一完整列表见 .github/matrix.json。
-ATOMDNS_ARCH?=aarch64
+#
+# 在 OpenWrt SDK 里直接采用 rules.mk 给出的 ARCH_PACKAGES（mediatek/filogic
+# 得到 aarch64_cortex-a53，x86/64 得到 x86_64），不再写死一个发布矩阵里
+# 不存在的默认值：旧默认值 aarch64 会让 PKG_SOURCE 拼出
+# atomdns-openwrt-<ver>-aarch64.tar.gz，而 Release 根本没有这份资产（Issue #1 的 404）。
+# 裸环境（没有 ARCH_PACKAGES）回退到覆盖路由器最多的 aarch64_cortex-a53。
+# 架构名单的唯一完整列表见 .github/matrix.json；任何环境都可用 ATOMDNS_ARCH= 覆盖。
+ATOMDNS_ARCH_AUTO:=$(strip $(ARCH_PACKAGES))
+ifeq ($(ATOMDNS_ARCH_AUTO),)
+  ATOMDNS_ARCH_AUTO:=aarch64_cortex-a53
+endif
+ATOMDNS_ARCH?=$(ATOMDNS_ARCH_AUTO)
+$(info atomdns: 源包架构 = $(ATOMDNS_ARCH)（如需覆盖：make ATOMDNS_ARCH=<arch> ...）)
 # 把合法字符删干净，剩下的就是有问题的字符（tr -c 会把合法字符也原样输出，不能用）
 ATOMDNS_ARCH_BAD:=$(shell printf '%s' '$(ATOMDNS_ARCH)' | tr -d 'A-Za-z0-9_+-')
 ifneq ($(ATOMDNS_ARCH_BAD),)
   $(error ATOMDNS_ARCH '$(ATOMDNS_ARCH)' 非法：只允许字母、数字、下划线、加号、连字符)
 endif
 
+# 源包名先定下来，后面查 SOURCE_SHA256SUMS 时要按它匹配。
+PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH).tar.gz
+PKG_SOURCE_URL:=https://github.com/LianXia233/atomdns-openwrt/releases/download/v$(PKG_VERSION)
+# dl/ 里没有该源包时会从 PKG_SOURCE_URL 下载；Release 未挂源包时请先本地生成。
+PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
+
 # 预编译源包：由 build-bundle.sh 生成并随 Release 发布（每个架构一份）。
-# 下面这张表放各架构源包的 sha256（构建 build-bundle.sh 会打印，Release 的
-# SOURCE_SHA256SUMS 里也列全）。留空 = 跳过校验，只为方便本地把源包拷进 dl/：
-# 那种用法下 make 不会去下载，哈希没有意义；一旦 PKG_SOURCE_URL 参与下载，
-# 请务必填真实哈希，否则等于关闭了完整性校验。
+# 下面这张表放各架构源包的 sha256（build-bundle.sh 会打印，Release 的
+# SOURCE_SHA256SUMS 里也列全）。留空时按下面顺序兜底：
+#   1) 若 <sdk>/dl/SOURCE_SHA256SUMS（或仓库根目录同名文件）里有本源包的行，
+#      自动取该行哈希，下载完整性校验照常生效；
+#   2) 都拿不到才退化 skip，并打印提示（仅适合源包已在 dl/ 里的离线场景）。
 PKG_HASH.x86_64:=
 PKG_HASH.aarch64:=
 PKG_HASH.aarch64_generic:=
@@ -60,14 +79,16 @@ PKG_HASH.aarch64_cortex-a72:=
 PKG_HASH.aarch64_cortex-a76:=
 PKG_HASH?=$(PKG_HASH.$(ATOMDNS_ARCH))
 ifeq ($(strip $(PKG_HASH)),)
+  ATOMDNS_SUMS:=$(firstword $(wildcard $(TOPDIR)/dl/SOURCE_SHA256SUMS SOURCE_SHA256SUMS))
+  ifneq ($(ATOMDNS_SUMS),)
+    PKG_HASH:=$(strip $(shell awk '$$2 == "$(PKG_SOURCE)" && length($$1) == 64 && $$1 ~ /^[0-9a-fA-F]+$$/ { print $$1; exit }' "$(ATOMDNS_SUMS)"))
+  endif
+endif
+ifeq ($(strip $(PKG_HASH)),)
   $(info atomdns: 注意 —— 未提供 $(ATOMDNS_ARCH) 源包哈希，PKG_HASH 退化为 skip（不做下载校验）)
+  $(info atomdns:         把 Release 的 SOURCE_SHA256SUMS 放进 <sdk>/dl/ 即可自动启用校验)
   PKG_HASH:=skip
 endif
-
-PKG_SOURCE:=atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH).tar.gz
-PKG_SOURCE_URL:=https://github.com/LianXia233/atomdns-openwrt/releases/download/v$(PKG_VERSION)
-# dl/ 里没有该源包时会从 PKG_SOURCE_URL 下载；Release 未挂源包时请先本地生成。
-PKG_BUILD_DIR:=$(BUILD_DIR)/atomdns-openwrt-$(PKG_VERSION)-$(ATOMDNS_ARCH)
 
 include $(INCLUDE_DIR)/package.mk
 

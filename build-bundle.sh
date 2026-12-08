@@ -4,7 +4,8 @@
 #
 #   ARCH=x86_64 ./build-bundle.sh <atomdns-linux-amd64-musl.tar.gz> <config_rust.zip> [输出目录]
 #
-# 产出自带架构后缀的 atomdns-openwrt-<version>-<arch>.tar.gz（ARCH 缺省 aarch64），
+# 产出自带架构后缀的 atomdns-openwrt-<version>-<arch>.tar.gz
+#（ARCH 缺省 aarch64_cortex-a53，须与 Makefile 推导出的架构一致），
 # 并打印 sha256：把该值作为 PKG_HASH 传给 SDK 的 make（或填进 Makefile 的
 # PKG_HASH.<arch> 表），再把文件拷到 SDK 的 dl/ 即可离线编译。
 #
@@ -22,12 +23,19 @@ case "$VERSION" in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "VERSION 必须是 x.y.z（当前 '$VERSION'）" >&2; exit 1 ;;
 esac
-# 目标包架构名，必须与 SDK 的 apk arch 一致（完整列表见 .github/matrix.json）：
-# x86_64 / aarch64 / aarch64_generic / aarch64_cortex-a53 / _a72 / _a76 / arm_* ...
-ARCH=${ARCH:-aarch64}
+# 目标包架构名，必须与 SDK 的 ARCH_PACKAGES 一致（完整列表见 .github/matrix.json）：
+# x86_64 / aarch64_cortex-a53 / aarch64_generic / aarch64_cortex-a72 / _a76 / arm_* ...
+# 缺省与 Makefile 的裸环境兜底保持一致；不要用裸 aarch64 —— 发布矩阵里没有
+# 这个架构，Release 不会有对应源包（Issue #1 的 404 根因）。
+ARCH=${ARCH:-aarch64_cortex-a53}
 case "$ARCH" in
 	''|*[!A-Za-z0-9_+-]*) echo "ARCH 非法（当前 '$ARCH'）" >&2; exit 1 ;;
 esac
+# 架构落在矩阵外时给个明确提示：本地离线打包仍可用，但别指望从 Release 下载。
+MATRIX="$HERE/.github/matrix.json"
+if [ -f "$MATRIX" ] && ! grep -q "\"arch\"[[:space:]]*:[[:space:]]*\"$ARCH\"" "$MATRIX"; then
+	echo "警告: ARCH=$ARCH 不在 .github/matrix.json 发布矩阵内，Release 不会有对应源包（本地离线打包仍可用）" >&2
+fi
 NAME="atomdns-openwrt-${VERSION}-${ARCH}"
 # 复现构建的时间基准：外部（CI）给了就用给的，没给用固定缺省值
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-1794268800}   # 2026-11-10 00:00:00 UTC（与旧版硬编码 mtime 一致）
@@ -177,3 +185,4 @@ tar -C "$TMP" --sort=name --owner=0 --group=0 --numeric-owner \
 echo "==> $OUT_DIR/$NAME.tar.gz"
 sha256sum "$OUT_DIR/$NAME.tar.gz"
 echo "    填进 Makefile 的 PKG_HASH.${ARCH}，或 make 时传 PKG_HASH=<该值>"
+echo "    也可把 Release 的 SOURCE_SHA256SUMS 放进 <sdk>/dl/，Makefile 会自动取哈希"
