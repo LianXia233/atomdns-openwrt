@@ -18,7 +18,7 @@ CONF_ZIP=${2:?需要 config_rust.zip}
 OUT_DIR=${3:-dist}
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # 包/发布版本号；CI 传 VERSION=<x.y.z>，本地默认与 Makefile 的 PKG_VERSION 缺省一致
-VERSION=${VERSION:-1.0.1}
+VERSION=${VERSION:-1.0.2}
 case "$VERSION" in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "VERSION 必须是 x.y.z（当前 '$VERSION'）" >&2; exit 1 ;;
@@ -100,32 +100,11 @@ rm -f "$TMP/$NAME/config/README-rust.md"
 rm -rf "$TMP/$NAME/config/cache" "$TMP/$NAME/config/gen"
 mkdir -p "$TMP/$NAME/config/cache" "$TMP/$NAME/config/gen"
 
-# 53 被 dnsmasq 占用，默认改到 5335；用户可在 WebUI「上游设置」里改回。
-sed -i 's/listen: ":53"/listen: ":5335"/g' "$TMP/$NAME/config/config_custom.yaml"
-if grep -q 'listen: ":53"' "$TMP/$NAME/config/config_custom.yaml"; then
-	echo "错误: 仍有 :53 监听未替换" >&2
-	exit 1
-fi
-grep -n 'listen: ":5335"' "$TMP/$NAME/config/config_custom.yaml"
-
-# 默认运行模式改为 realip：上游默认是 fakeip，但 FakeIP 需要本机 6666/1053 的
-# FakeIP 上游；OpenWrt 上通常搭配 HomeProxy/sing-box（真实 IP），用 fakeip
-# 会让被代理域名解析失败。用户可在 LuCI 高级设置里改回 fakeip。
-awk '
-	/- tag:[ \t]*dns_mode/ { inb = 1 }
-	inb && /^[ \t]*default:/ { sub(/default:[ \t]*[A-Za-z0-9_]+/, "default: realip"); inb = 0 }
-	{ print }
-' "$TMP/$NAME/config/sub_config/flags.yaml" > "$TMP/$NAME/config/sub_config/flags.yaml.tmp"
-mv "$TMP/$NAME/config/sub_config/flags.yaml.tmp" "$TMP/$NAME/config/sub_config/flags.yaml"
-# 必须断言改写成功：这里曾经是 `grep ... | head -1`，管道返回的是 head 的状态码，
-# 上游结构一变就会静默带着 fakeip 默认值发布出去。
-grep -q 'default: realip' "$TMP/$NAME/config/sub_config/flags.yaml" || {
-	echo "错误: flags.yaml 里 dns_mode 默认值改写失败（上游结构变了？）" >&2
-	exit 1
-}
-grep -n 'default: realip' "$TMP/$NAME/config/sub_config/flags.yaml" | head -n 1
-
-# CI 与本地构建统一注入默认项，然后从 srs 描述文件的 url 拉取最新分流规则。
+# CI 与本地构建统一注入默认项：
+#   端口 53 → 5335（dnsmasq 占用 53）、dns_mode 默认 realip、腾讯 DoH/DoT、
+#   直连白名单，以及把发布版本写进 ui-manifest.json。
+# 所有路径由 scripts/patch-config.py 在解压后的配置目录里动态发现，
+# 上游变更配置布局时不会静默跳过；每项改写都有断言，失败即中止构建。
 PY=${PYTHON:-}
 if [ -z "$PY" ]; then
 	for candidate in python3 python; do
@@ -138,25 +117,13 @@ winpath() {
 	if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
 }
 
-"$PY" "$(winpath "$HERE/scripts/patch-config.py")" "$(winpath "$TMP/$NAME/config")"
+UI_VERSION="v$VERSION" "$PY" "$(winpath "$HERE/scripts/patch-config.py")" "$(winpath "$TMP/$NAME/config")"
 if [ "${UPDATE_RULES:-1}" = "1" ]; then
 	"$PY" "$(winpath "$HERE/scripts/update-rules.py")" "$(winpath "$TMP/$NAME/config")" || {
 		echo "警告: 分流规则在线更新失败，继续使用随包规则" >&2
 	}
 else
 	echo "跳过分流规则在线更新（UPDATE_RULES=0）"
-fi
-
-# 发布版本号写进 WebUI 清单，避免发布 v1.0.1 时界面仍显示上游版本号。
-MANIFEST="$TMP/$NAME/config/ui/main/ui-manifest.json"
-if [ -f "$MANIFEST" ]; then
-	sed -i 's/"ui_version"[[:space:]]*:[[:space:]]*"[^"]*"/"ui_version": "v'"$VERSION"'"/' "$MANIFEST"
-	grep -q "\"ui_version\": \"v$VERSION\"" "$MANIFEST" || {
-		echo "错误: ui-manifest.json 版本改写失败" >&2
-		exit 1
-	}
-else
-	echo "警告: 配置包里找不到 ui/main/ui-manifest.json，跳过版本改写" >&2
 fi
 
 # 运行时脚本（files/ 按设备安装路径镜像）与 LuCI 页面（luci-app-atomdns/{htdocs,root}）

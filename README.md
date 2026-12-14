@@ -9,7 +9,7 @@
 [![License](https://img.shields.io/badge/license-GPL--3.0-3fb950?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-OpenWrt%2025.12%20%7C%20SNAPSHOT%20%7C%20ImmortalWrt%2025.12-8957e5?style=flat-square)](#)
 [![Arch](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-0969da?style=flat-square)](#)
-[![Upstream](https://img.shields.io/badge/upstream-atomdns%20v0.7.1-555?style=flat-square)](https://github.com/jasonxtt/atomdns)
+[![Upstream](https://img.shields.io/github/v/release/jasonxtt/atomdns?style=flat-square&color=555&label=upstream)](https://github.com/jasonxtt/atomdns)
 
 <p>
   <a href="#-核心特性">核心特性</a> ·
@@ -191,15 +191,15 @@ LAN 客户端 (:53)
 
 本仓库把「编译 Rust 静态二进制」与「OpenWrt SDK 打包 apk」彻底分成两步：CI 用官方 rustup 工具链编出静态 musl 二进制，OpenWrt SDK **只打包、不编译 Rust**。因此本地构建也按这两步走。整条链路定义在 [`.github/workflows/build.yml`](.github/workflows/build.yml)，从源码到 Release 依次经过 `lint → prepare → binary → package → release` 五个 job。
 
-> 版本号的唯一事实来源是 **git tag**（`vX.Y.Z`）。Makefile 里的 `PKG_VERSION` / `PKG_RELEASE` 是本地缺省，CI 会用 tag / Makefile 值经命令行覆盖，两者不一致时 prepare 阶段会打印 warning。**发版请先打 tag，不要只改 Makefile。**
+> 本包版本的唯一事实来源是 **git tag**（`vX.Y.Z`）。Makefile 里的 `PKG_VERSION` / `PKG_RELEASE` 是本地缺省，CI 会用 tag / Makefile 值经命令行覆盖，两者不一致时 prepare 阶段会打印 warning。**发版请先打 tag，不要只改 Makefile。** 上游 AtomDNS 版本不写死：每次 CI 自动解析其最新正式版。
 
 ### 方式一：CI 自动构建（推荐）
 
 1. 在 `main` 上按语义版本打 tag 并推送，CI 自动编译并在 `prepare → version` 阶段解析出 tag：
 
 ```sh
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 2. 或在 Actions 页面手动触发 **Build OpenWrt APK**（`workflow_dispatch`），填写：
@@ -208,13 +208,14 @@ git push origin v1.0.1
 
 `release` job 的触发条件是 `tag push` **或** `publish=true`；`pull_request` 只做构建演练，不会发布。`workflow_dispatch` 走 `publish=true` 时，Release 的 commit 目标是触发时的 `main` HEAD。
 
-CI 的固定输入（在 `build.yml` 的 `env` 中，升级时只需改这几处）：
+CI 配置分两类：
 
-| 变量 | 当前值 | 用途 |
+**自动解析（无需手改）**：`prepare → upstream` 从 `jasonxtt/atomdns` 的最新正式版 Release 读取 `tag_name`、tag 对应的 commit、`config_rust.zip` 的 asset digest；若上游 `rust/Cargo.toml` 的 `rust-version` 高于基线，还会自动抬高 rustup 工具链。源码克隆与配置包下载都会按这些值校验，上游发版后下次构建自动跟进。
+
+| 变量（在 `build.yml` 的 `env` 中） | 当前值 | 用途 |
 | --- | --- | --- |
-| `UPSTREAM_TAG` / `UPSTREAM_COMMIT` | `v0.7.1` / `e9558b64…` | 上游源码 tag 与期望的 commit 哈希（浅克隆后逐个核对，防止 tag 被移动） |
-| `CONFIG_ZIP_SHA256` | `4a610c14…` | `config_rust.zip` 的 sha256，下载后校验 |
-| `RUST_TOOLCHAIN` | `1.96.0` | rustup 工具链版本 |
+| `UPSTREAM_REPO` | `jasonxtt/atomdns` | 上游仓库标识（唯一固定项，不是版本） |
+| `RUST_TOOLCHAIN` | `1.96.0` | rustup 基线版本，上游要求更高时自动覆盖 |
 | `ZIGLANG_VERSION` / `CARGO_ZIGBUILD_VERSION` | `0.17.1` / `0.24.1` | 静态 musl 交叉编译工具 |
 | `OPENWRT_RELEASE` | `25.12.6` | 打包 SDK 版本（仅一处定义，展开进 `.github/matrix.json` 的 URL 模板） |
 | `SOURCE_DATE_EPOCH` | `1794268800` | 复现构建时间基准（有提交时取提交时间） |
@@ -238,10 +239,12 @@ ZIG=$(python3 -c 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang._
 mkdir -p "$HOME/.local/bin" && ln -sf "$ZIG" "$HOME/.local/bin/zig"
 export PATH="$HOME/.local/bin:$PATH"
 
-# 3) 浅克隆上游并核对 commit（tag 会被移动，必须比对哈希）
-git clone --depth 1 --branch v0.7.1 https://github.com/jasonxtt/atomdns.git /tmp/atomdns-src
+# 3) 自动解析上游最新正式版并核对 commit（tag 会被移动，必须比对哈希）
+UPSTREAM_TAG=$(gh release view --repo jasonxtt/atomdns --json tagName --jq .tagName)
+UPSTREAM_COMMIT=$(gh api "repos/jasonxtt/atomdns/commits/${UPSTREAM_TAG}" --jq .sha)
+git clone --depth 1 --branch "$UPSTREAM_TAG" https://github.com/jasonxtt/atomdns.git /tmp/atomdns-src
 cd /tmp/atomdns-src
-test "$(git rev-parse HEAD)" = e9558b64dd436695800b8502eff135f1be80004e
+test "$(git rev-parse HEAD)" = "$UPSTREAM_COMMIT"
 
 # 4) 编译 -p atomdns-native-host，产出静态二进制
 cargo zigbuild --locked --manifest-path rust/Cargo.toml \
@@ -271,14 +274,18 @@ amd64 把 target 换成 `x86_64-unknown-linux-musl`、产物名换成 `atomdns-l
 
 ```sh
 git clone https://github.com/LianXia233/atomdns-openwrt.git && cd atomdns-openwrt
-curl -fsSLO https://github.com/jasonxtt/atomdns/releases/download/v0.7.1/config_rust.zip
-echo "4a610c1477571f11dd0136ac9738cdbcc33050d125a9ad20d0a2ac8adc9a4868  config_rust.zip" | sha256sum -c -
+UPSTREAM_TAG=$(gh release view --repo jasonxtt/atomdns --json tagName --jq .tagName)
+curl -fsSLO "https://github.com/jasonxtt/atomdns/releases/download/${UPSTREAM_TAG}/config_rust.zip"
+# 校验和取自 GitHub release asset digest，无需在脚本里写死
+CONFIG_SHA256=$(gh api "repos/jasonxtt/atomdns/releases/tags/${UPSTREAM_TAG}" \
+  --jq '.assets[] | select(.name == "config_rust.zip") | .digest' | cut -d: -f2)
+echo "$CONFIG_SHA256  config_rust.zip" | sha256sum -c -
 
 # ARCH 必须是目标 SDK 的 ARCH_PACKAGES 名（x86_64 / aarch64_cortex-a53 / aarch64_generic）
 # 脚本会校验二进制 ELF 架构与 ARCH 一致；不在发布矩阵内会告警但允许本地打包。
-ARCH=aarch64_cortex-a53 VERSION=1.0.1 \
+ARCH=aarch64_cortex-a53 VERSION=1.0.2 \
   ./build-bundle.sh /path/to/atomdns-linux-arm64.tar.gz config_rust.zip dist
-# 输出：dist/atomdns-openwrt-1.0.1-aarch64_cortex-a53.tar.gz + sha256
+# 输出：dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz + sha256
 ```
 
 离线/无网络时加 `UPDATE_RULES=0` 跳过在线规则刷新，沿用随包规则。若要完全离线，也可直接从 [Releases](https://github.com/LianXia233/atomdns-openwrt/releases) 下载 `atomdns-openwrt-<version>-<arch>.tar.gz` 与 `SOURCE_SHA256SUMS`，跳过第 1、2 步。
@@ -292,11 +299,11 @@ ARCH=aarch64_cortex-a53 VERSION=1.0.1 \
 ```sh
 mkdir -p <sdk>/package/atomdns
 cp Makefile <sdk>/package/atomdns/Makefile
-cp dist/atomdns-openwrt-1.0.1-aarch64_cortex-a53.tar.gz <sdk>/dl/
-cp dist/atomdns-openwrt-1.0.1-aarch64_cortex-a53.tar.gz.sha256 <sdk>/dl/SOURCE_SHA256SUMS
+cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz <sdk>/dl/
+cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz.sha256 <sdk>/dl/SOURCE_SHA256SUMS
 
 cd <sdk> && make defconfig
-make PKG_VERSION=1.0.1 PKG_RELEASE=1 \
+make PKG_VERSION=1.0.2 PKG_RELEASE=1 \
   ATOMDNS_ARCH=aarch64_cortex-a53 \
   PKG_HASH=<build-bundle.sh 打印的 sha256> \
   package/atomdns/compile V=s
@@ -307,7 +314,7 @@ make PKG_VERSION=1.0.1 PKG_RELEASE=1 \
 校验（与 CI 的断言一致）：
 
 ```sh
-apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.1-r1
+apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.2-r1
 ```
 
 ### 版本与矩阵维护
@@ -333,7 +340,8 @@ atomdns-openwrt/
 ├── docs/
 │   ├── index.html                                      # GitHub Pages 介绍页（含 assets/tailwind.css）
 │   ├── release-notes.md                                # Release 说明默认模板
-│   ├── release-v1.0.1.md                               # v1.0.1 Release 说明
+│   ├── release-v1.0.2.md                               # v1.0.2 Release 说明
+│   ├── release-v1.0.1.md                               # v1.0.1 历史发布说明
 │   └── release-v1.0.0.md                               # v1.0.0 历史发布说明
 ├── files/
 │   ├── etc/

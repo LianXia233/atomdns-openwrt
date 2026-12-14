@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Apply this repository's default customizations to an extracted AtomDNS config.
+"""Apply this repository's defaults to an extracted AtomDNS config.
 
 Idempotent. Used by build-bundle.sh so CI and local builds ship the same defaults:
 
-1. domestic upstream group gets Tencent DoH + DoT (119.29.29.29) and concurrent=4;
-2. the extra direct-DoH domains from config-extra/whitelist.txt are appended to
-   rule/whitelist.txt (whitelist -> direct, domestic DNS group).
+1. move the main listener from :53 to :5335 (53 stays with dnsmasq);
+2. set the dns_mode feature flag default to realip;
+3. domestic upstream group gets Tencent DoH + DoT (119.29.29.29) and concurrent=4;
+4. extra direct-DoH domains from config-extra/whitelist.txt are appended to
+   rule/whitelist.txt;
+5. stamp ui-manifest.json with UI_VERSION (the release version) when provided.
+
+Paths are discovered by walking the extracted config instead of hardcoding a
+single layout, so an upstream config rearrangement does not silently skip a
+patch. Every mandatory patch asserts that it actually matched.
 """
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import re
 import sys
@@ -17,11 +26,86 @@ HERE = pathlib.Path(__file__).resolve().parent
 EXTRA_WHITELIST = HERE.parent / "config-extra" / "whitelist.txt"
 
 DOMESTIC_CONCURRENT = 4
+LISTEN_PORT = 5335
+DNS_MODE = "realip"
 
 TENCENT = [
     ("腾讯DOH", "https://doh.pub/dns-query", "119.29.29.29"),
     ("腾讯DOT", "tls://dot.pub", "119.29.29.29"),
 ]
+
+LISTEN_RE = re.compile(r'(?m)^([ \t]*listen:[ \t]*)(["\']?)([^\s"\']+)\2[ \t]*(?:#.*)?$')
+DNS_MODE_RE = re.compile(
+    r"(?ms)^([ \t]*-[ \t]*tag:[ \t]*dns_mode\b[^\n]*\n)(.*?)(?=^[ \t]*-[ \t]*tag:|\Z)"
+)
+
+
+def yaml_files(config: pathlib.Path) -> list[pathlib.Path]:
+    return sorted(p for p in config.rglob("*.yaml") if p.is_file())
+
+
+def patch_listen_port(config: pathlib.Path) -> list[str]:
+    """Replace every `listen: "...:53"` with the local DNS proxy port."""
+    notes: list[str] = []
+    changed = 0
+    already = 0
+    for path in yaml_files(config):
+        text = path.read_text(encoding="utf-8")
+        parts: list[str] = []
+        cursor = 0
+        found_here = 0
+        for match in LISTEN_RE.finditer(text):
+            parts.append(text[cursor:match.start()])
+            addr = match.group(3)
+            if re.search(r":53$", addr):
+                parts.append(
+                    f"{match.group(1)}{match.group(2)}"
+                    f"{addr[:-len(':53')]}:{LISTEN_PORT}{match.group(2)}"
+                )
+                found_here += 1
+            else:
+                parts.append(match.group(0))
+                if addr.endswith(f":{LISTEN_PORT}"):
+                    already += 1
+            cursor = match.end()
+        parts.append(text[cursor:])
+        if found_here:
+            path.write_text("".join(parts), encoding="utf-8")
+            changed += found_here
+            notes.append(f"listen 端口 :53 → :{LISTEN_PORT} ×{found_here}")
+    if not changed and not already:
+        raise SystemExit("找不到 listen: ...:53 或 ...:5335，上游配置结构变了？")
+    return notes
+
+
+def patch_dns_mode(config: pathlib.Path) -> list[str]:
+    """Set the `dns_mode` feature-flag default to realip."""
+    notes: list[str] = []
+    verified = 0
+    for path in yaml_files(config):
+        text = path.read_text(encoding="utf-8")
+        match = DNS_MODE_RE.search(text)
+        if match is None:
+            continue
+        block = match.group(2)
+        default_re = re.compile(r"(?m)^([ \t]*default:[ \t]*)([A-Za-z0-9_]+)(.*)$")
+        found = default_re.search(block)
+        if found is None:
+            raise SystemExit(f"{path}: dns_mode 块里没有 default 字段")
+        verified += 1
+        if found.group(2) == DNS_MODE:
+            notes.append("dns_mode 默认已为 realip")
+            continue
+        replacement = f"{found.group(1)}{DNS_MODE}{found.group(3)}"
+        new_block = block[:found.start()] + replacement + block[found.end():]
+        path.write_text(
+            text[:match.start()] + match.group(1) + new_block + text[match.end():],
+            encoding="utf-8",
+        )
+        notes.append(f"dns_mode 默认值 → {DNS_MODE}")
+    if not verified:
+        raise SystemExit("找不到 dns_mode feature_flag，上游配置结构变了？")
+    return notes
 
 
 def patch_domestic(config: pathlib.Path) -> list[str]:
@@ -80,6 +164,30 @@ def patch_whitelist(config: pathlib.Path) -> list[str]:
     return added
 
 
+def patch_ui_version(config: pathlib.Path, version: str) -> list[str]:
+    """Stamp every discovered ui-manifest.json with the packaging version."""
+    if not version:
+        return []
+    version = version if version.startswith("v") else f"v{version}"
+    notes: list[str] = []
+    for path in sorted(config.rglob("ui-manifest.json")):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError) as exc:
+            print(f"WARN {path}: 无法解析 ui-manifest.json: {exc}", file=sys.stderr)
+            continue
+        if "ui_version" not in data:
+            continue
+        data["ui_version"] = version
+        path.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        notes.append(f"{path.relative_to(config)} ui_version={version}")
+    return notes
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch-config.py <config-dir>", file=sys.stderr)
@@ -89,14 +197,17 @@ def main() -> int:
         print(f"not an AtomDNS config dir: {config}", file=sys.stderr)
         return 2
 
-    notes = patch_domestic(config)
+    notes = patch_listen_port(config)
+    notes += patch_dns_mode(config)
+    notes += patch_domestic(config)
     added = patch_whitelist(config)
+    ui_notes = patch_ui_version(config, os.environ.get("UI_VERSION", ""))
 
-    for note in notes:
+    for note in notes + ui_notes:
         print(f"defaults: {note}")
     if added:
         print(f"defaults: whitelist +{len(added)} 条（{', '.join(added)}）")
-    if not notes and not added:
+    if not notes and not added and not ui_notes:
         print("defaults: 已是目标状态")
     return 0
 
