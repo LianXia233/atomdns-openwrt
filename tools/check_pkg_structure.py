@@ -40,6 +40,8 @@ PYS = [
     ROOT / "scripts/patch-config.py",
     ROOT / "scripts/update-rules.py",
     ROOT / "tools/check_pkg_structure.py",
+    ROOT / "tools/check_luci_page.py",
+    ROOT / "tools/sftp_put.py",
 ]
 FAILURES: list[str] = []
 NOTES: list[str] = []
@@ -243,6 +245,13 @@ def check_init_number() -> None:
         )
     else:
         print(f"init: START={start} 与视图里的 rc.d 路径一致")
+    # dnsctl recover 用 /etc/rc.d/S[0-9][0-9]atomdns 通配判断自启，不应写死 S99；
+    # 写死会在 START 调整后让开机守卫误判"未启用"并把 dnsmasq 还原。
+    dnsctl = (ROOT / "files/usr/bin/atomdns-dnsctl").read_text(encoding="utf-8")
+    if re.search(r"/etc/rc\.d/S\d+atomdns", dnsctl):
+        fail("atomdns-dnsctl recover 写死了 /etc/rc.d/S99atomdns，应使用 S??atomdns 通配")
+    else:
+        print("init: dnsctl recover 未写死 rc.d 序号")
 
 
 def main() -> int:
