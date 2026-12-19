@@ -18,7 +18,7 @@ CONF_ZIP=${2:?需要 config_rust.zip}
 OUT_DIR=${3:-dist}
 HERE=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
 # 包/发布版本号；CI 传 VERSION=<x.y.z>，本地默认与 Makefile 的 PKG_VERSION 缺省一致
-VERSION=${VERSION:-1.0.2}
+VERSION=${VERSION:-1.0.3}
 case "$VERSION" in
 	[0-9]*.[0-9]*.[0-9]*) ;;
 	*) echo "VERSION 必须是 x.y.z（当前 '$VERSION'）" >&2; exit 1 ;;

@@ -198,8 +198,8 @@ LAN 客户端 (:53)
 1. 在 `main` 上按语义版本打 tag 并推送，CI 自动编译并在 `prepare → version` 阶段解析出 tag：
 
 ```sh
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.0.3
+git push origin v1.0.3
 ```
 
 2. 或在 Actions 页面手动触发 **Build OpenWrt APK**（`workflow_dispatch`），填写：
@@ -283,9 +283,9 @@ echo "$CONFIG_SHA256  config_rust.zip" | sha256sum -c -
 
 # ARCH 必须是目标 SDK 的 ARCH_PACKAGES 名（x86_64 / aarch64_cortex-a53 / aarch64_generic）
 # 脚本会校验二进制 ELF 架构与 ARCH 一致；不在发布矩阵内会告警但允许本地打包。
-ARCH=aarch64_cortex-a53 VERSION=1.0.2 \
+ARCH=aarch64_cortex-a53 VERSION=1.0.3 \
   ./build-bundle.sh /path/to/atomdns-linux-arm64.tar.gz config_rust.zip dist
-# 输出：dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz + sha256
+# 输出：dist/atomdns-openwrt-1.0.3-aarch64_cortex-a53.tar.gz + sha256
 ```
 
 离线/无网络时加 `UPDATE_RULES=0` 跳过在线规则刷新，沿用随包规则。若要完全离线，也可直接从 [Releases](https://github.com/LianXia233/atomdns-openwrt/releases) 下载 `atomdns-openwrt-<version>-<arch>.tar.gz` 与 `SOURCE_SHA256SUMS`，跳过第 1、2 步。
@@ -299,11 +299,11 @@ ARCH=aarch64_cortex-a53 VERSION=1.0.2 \
 ```sh
 mkdir -p <sdk>/package/atomdns
 cp Makefile <sdk>/package/atomdns/Makefile
-cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz <sdk>/dl/
-cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz.sha256 <sdk>/dl/SOURCE_SHA256SUMS
+cp dist/atomdns-openwrt-1.0.3-aarch64_cortex-a53.tar.gz <sdk>/dl/
+cp dist/atomdns-openwrt-1.0.3-aarch64_cortex-a53.tar.gz.sha256 <sdk>/dl/SOURCE_SHA256SUMS
 
 cd <sdk> && make defconfig
-make PKG_VERSION=1.0.2 PKG_RELEASE=2 \
+make PKG_VERSION=1.0.3 PKG_RELEASE=1 \
   ATOMDNS_ARCH=aarch64_cortex-a53 \
   PKG_HASH=<build-bundle.sh 打印的 sha256> \
   package/atomdns/compile V=s
@@ -314,7 +314,7 @@ make PKG_VERSION=1.0.2 PKG_RELEASE=2 \
 校验（与 CI 的断言一致）：
 
 ```sh
-apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.2-r2
+apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.3-r1
 ```
 
 ### 版本与矩阵维护
@@ -340,7 +340,7 @@ atomdns-openwrt/
 ├── docs/
 │   ├── index.html                                      # GitHub Pages 介绍页（含 assets/tailwind.css）
 │   ├── release-notes.md                                # Release 说明默认模板
-│   ├── release-v1.0.2.md                               # v1.0.2 Release 说明
+│   ├── release-v1.0.3.md                               # v1.0.3 Release 说明
 │   ├── release-v1.0.1.md                               # v1.0.1 历史发布说明
 │   └── release-v1.0.0.md                               # v1.0.0 历史发布说明
 ├── files/
