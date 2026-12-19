@@ -48,7 +48,7 @@ var HEAVY_EVERY = 6;    /* 5s × 6 = 30s 才取一次日志与 schema */
 /* 视图版本戳：每次修改本文件后递增，便于确认浏览器加载的不是旧缓存。
  * LuCI 自身用 apk 数据库 mtime 作为 luci.js?v= 的资源版本；用 apk 安装会
  * 自动刷新，SFTP 热更新不会，届时需 touch /lib/apk/db/installed 让戳变化。 */
-var VIEW_STAMP = '20261208.4';
+var VIEW_STAMP = '20261219.1';
 
 function sh(path, args) {
 	return fs.exec(path, args || []).then(function(res) {
@@ -99,7 +99,7 @@ function parseConfig(text) {
 			out.dns.push(value);
 	}
 
-	m = /^[ \t]*http:[ \t]*"?([^"\n#]+?)"?[ \t]*$/m.exec(text);
+	m = /^[ \t]*http:[ \t]*"?([^"\n#]+?)"?[ \t]*(?:#.*)?$/m.exec(text);
 	if (m) {
 		out.api = m[1].trim();
 		var port = out.api.split(':').pop();
@@ -345,10 +345,11 @@ function schemaText(status) {
 }
 
 function webuiURL(status) {
-	var scheme = window.location.protocol === 'https:' ? 'https:' : 'http:';
+	/* AtomDNS WebUI/API 是纯 HTTP（没有 TLS 监听），不能跟随 LuCI 的
+	 * https 协议拼地址，否则反向代理/HTTPS 访问 LuCI 时按钮会打不开。 */
 	var host = window.location.hostname || '127.0.0.1';
 
-	return scheme + '//' + host + ':' + status.cfg.webuiPort + '/';
+	return 'http://' + host + ':' + status.cfg.webuiPort + '/';
 }
 
 function badge(text, ok) {
@@ -370,7 +371,10 @@ function pad2(n) { return (n < 10 ? '0' : '') + n; }
  * 取不到系统时区才退回浏览器本地时间（兜底，保证页面不至于显示 NaN）。
  * 注意：不带时区后缀时 new Date() 会按本地时区解析，必须先补 Z。 */
 function formatAppTime(ts, offsetMinutes) {
-	var d = new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(ts) ? ts : ts + 'Z');
+	/* 有些运行环境输出 "YYYY-MM-DD HH:MM:SS"（空格分隔）；统一成 ISO 的 T
+	 * 再交给 Date，避免部分浏览器把带 Z 的空格格式判成 Invalid Date。 */
+	var norm = ts.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T');
+	var d = new Date(/[Zz]|[+-]\d{2}:?\d{2}$/.test(norm) ? norm : norm + 'Z');
 
 	if (isNaN(d.getTime()))
 		return ts;
