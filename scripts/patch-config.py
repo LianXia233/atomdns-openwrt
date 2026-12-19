@@ -108,28 +108,80 @@ def patch_dns_mode(config: pathlib.Path) -> list[str]:
     return notes
 
 
+def tag_line_re(tag: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?m)^([ \t]*)-[ \t]*tag:[ \t]*{re.escape(tag)}[ \t]*(?:#.*)?$"
+    )
+
+
+def indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def find_block_end(lines: list[str], start: int, indent: str) -> int:
+    """Return the index right after the list item starting at `lines[start]`.
+
+    A list item ends at the first non-blank, non-comment line indented no deeper
+    than the item itself (the next sibling tag). Comments at the item's indent
+    are treated as trailing notes for the previous item, so the insertion point
+    stays before them.
+    """
+    j = start + 1
+    while j < len(lines):
+        raw = lines[j].rstrip("\r\n")
+        if raw.strip() == "":
+            j += 1
+            continue
+        if raw.lstrip().startswith("#"):
+            break
+        if len(indent_of(raw)) <= len(indent):
+            break
+        j += 1
+    return j
+
+
 def patch_domestic(config: pathlib.Path) -> list[str]:
     path = config / "sub_config" / "forward_local.yaml"
     text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
     notes: list[str] = []
 
-    if "tag: 腾讯DOH" not in text:
-        marker = '          dial_addr: "223.5.5.5"\n'
-        if marker not in text:
-            raise SystemExit(f"{path}: 找不到 阿里DOH 的 dial_addr 行")
-        block = "".join(
-            f'        - tag: {tag}\n          addr: "{addr}"\n          dial_addr: "{dial}"\n'
-            for tag, addr, dial in TENCENT
-        )
-        text = text.replace(marker, marker + block, 1)
-        notes.append("国内组 +腾讯DOH +腾讯DOT")
+    # 每条腾讯上游单独判重：旧实现只看「腾讯DOH 在不在」，若只有 DOH 缺 DOT
+    # 会整组跳过；反之若 DOH 缺失但 DOT 在，也会重复插入。
+    missing = [
+        (tag, addr, dial)
+        for tag, addr, dial in TENCENT
+        if not tag_line_re(tag).search(text)
+    ]
+    if missing:
+        anchor = None
+        for idx, line in enumerate(lines):
+            if re.match(r"^[ \t]*-[ \t]*tag:[ \t]*阿里DOH[ \t]*(?:#.*)?$", line.rstrip("\r\n")):
+                anchor = idx
+                break
+        if anchor is None:
+            raise SystemExit(f"{path}: 找不到 阿里DOH 上游块，无法注入腾讯 DoH/DoT")
+        indent = indent_of(lines[anchor].rstrip("\r\n"))
+        insert_at = find_block_end(lines, anchor, indent)
+        entries = [
+            f"{indent}- tag: {tag}\n{indent}  addr: \"{addr}\"\n{indent}  dial_addr: \"{dial}\"\n"
+            for tag, addr, dial in missing
+        ]
+        if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
+            lines[insert_at - 1] += "\n"
+        lines[insert_at:insert_at] = entries
+        text = "".join(lines)
+        notes.append("国内组 " + " ".join(f"+{tag}" for tag, _, _ in missing))
 
-    start = text.find("  - tag: domestic")
-    if start < 0:
+    start_m = tag_line_re("domestic").search(text)
+    if start_m is None:
         raise SystemExit(f"{path}: 找不到 domestic 组")
-    end = text.find("\n  - tag:", start + 1)
-    if end < 0:
-        end = len(text)
+    start = start_m.start()
+    end = len(text)
+    for nxt in re.finditer(r"(?m)^([ \t]*)-[ \t]*tag:", text[start_m.end():]):
+        if len(nxt.group(1)) <= len(indent_of(start_m.group(1))):
+            end = start_m.end() + nxt.start()
+            break
     head, body = text[:start], text[start:end]
 
     # 用正则替换，不要按定长切片拼字符串：上游若写成 `concurrent: 12`，
@@ -170,21 +222,26 @@ def patch_ui_version(config: pathlib.Path, version: str) -> list[str]:
         return []
     version = version if version.startswith("v") else f"v{version}"
     notes: list[str] = []
+    matched = 0
     for path in sorted(config.rglob("ui-manifest.json")):
         if not path.is_file():
             continue
+        matched += 1
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:
             print(f"WARN {path}: 无法解析 ui-manifest.json: {exc}", file=sys.stderr)
             continue
         if "ui_version" not in data:
+            print(f"WARN {path}: 缺少 ui_version 字段，未写入版本戳", file=sys.stderr)
             continue
         data["ui_version"] = version
         path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
         notes.append(f"{path.relative_to(config)} ui_version={version}")
+    if matched == 0:
+        print(f"WARN {config}: 没有找到 ui-manifest.json，WebUI 版本戳未更新", file=sys.stderr)
     return notes
 
 
