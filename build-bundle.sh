@@ -16,7 +16,7 @@ set -eu
 BIN_TAR=${1:?需要预编译的 atomdns 二进制 tar.gz（amd64 或 arm64）}
 CONF_ZIP=${2:?需要 config_rust.zip}
 OUT_DIR=${3:-dist}
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+HERE=$(CDPATH="" cd -- "$(dirname -- "$0")" && pwd)
 # 包/发布版本号；CI 传 VERSION=<x.y.z>，本地默认与 Makefile 的 PKG_VERSION 缺省一致
 VERSION=${VERSION:-1.0.2}
 case "$VERSION" in
@@ -92,6 +92,7 @@ elf_check() {
 elf_check "$BIN"
 
 # 配置包：README-rust.md 描述的是 Docker/Go 迁移场景，不放进设备配置目录。
+command -v unzip >/dev/null 2>&1 || { echo "错误: 需要 unzip 解压配置包" >&2; exit 1; }
 unzip -q "$CONF_ZIP" -d "$TMP/conf"
 cp -a "$TMP/conf/." "$TMP/$NAME/config/"
 rm -f "$TMP/$NAME/config/README-rust.md"
@@ -119,9 +120,15 @@ winpath() {
 
 UI_VERSION="v$VERSION" "$PY" "$(winpath "$HERE/scripts/patch-config.py")" "$(winpath "$TMP/$NAME/config")"
 if [ "${UPDATE_RULES:-1}" = "1" ]; then
-	"$PY" "$(winpath "$HERE/scripts/update-rules.py")" "$(winpath "$TMP/$NAME/config")" || {
+	if ! "$PY" "$(winpath "$HERE/scripts/update-rules.py")" "$(winpath "$TMP/$NAME/config")"; then
+		# RULES_STRICT=1 时规则刷新失败必须中止构建（脚本内已按同一变量决定
+		# 是否存在警告即返回非零），不能被这里的兜底逻辑吞掉退出码。
+		if [ "${RULES_STRICT:-0}" = "1" ]; then
+			echo "错误: 分流规则在线更新失败（RULES_STRICT=1），中止构建" >&2
+			exit 1
+		fi
 		echo "警告: 分流规则在线更新失败，继续使用随包规则" >&2
-	}
+	fi
 else
 	echo "跳过分流规则在线更新（UPDATE_RULES=0）"
 fi

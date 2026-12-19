@@ -57,12 +57,22 @@ def sha256(data: bytes) -> str:
 
 
 def fetch(url: str) -> bytes:
-    host = urllib.parse.urlsplit(str(url)).hostname or ""
+    parsed = urllib.parse.urlsplit(str(url))
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"不支持的协议 {parsed.scheme!r}（只允许 http/https）")
+    host = parsed.hostname or ""
     if ALLOW_HOSTS and host not in ALLOW_HOSTS:
         raise ValueError(f"host {host!r} 不在 RULES_ALLOW_HOSTS 白名单里")
 
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=60) as response:
+        # 重定向可能把请求带到白名单之外的域名，最终地址也要检查一遍。
+        final = urllib.parse.urlsplit(response.geturl())
+        final_host = final.hostname or ""
+        if final.scheme not in ("http", "https"):
+            raise ValueError(f"重定向到不支持的协议 {final.scheme!r}")
+        if ALLOW_HOSTS and final_host not in ALLOW_HOSTS:
+            raise ValueError(f"重定向后的 host {final_host!r} 不在 RULES_ALLOW_HOSTS 白名单里")
         data = response.read(MAX_SRS_BYTES + 1)
     if len(data) > MAX_SRS_BYTES:
         raise ValueError(f"响应超过体积上限 {MAX_SRS_BYTES} 字节")
