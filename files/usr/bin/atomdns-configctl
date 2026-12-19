@@ -15,25 +15,51 @@ FLAGS=$ROOT/sub_config/flags.yaml
 UI_STATE=$ROOT/webinfo/settings.json
 
 port() {
-	# listen 的值形如 ":5335" 或 "0.0.0.0:5335"，取最后一个冒号后的端口。
-	awk -F'"' '/^[ \t]*listen:/ { v = $2; sub(/^.*:/, "", v); print v; exit }' "$CONF" 2>/dev/null
+	# listen 的值形如 ":5335" / "0.0.0.0:5335" / '[::]:5335' / 5335（引号可选），
+	# 取最后一个冒号后的端口；解析不出合法端口时返回非零。
+	v=$(awk '
+		/^[ \t]*listen:/ {
+			line = $0
+			sub(/^[ \t]*listen:[ \t]*/, "", line)
+			sub(/[ \t]*(#.*)?$/, "", line)
+			print line
+			exit
+		}
+	' "$CONF" 2>/dev/null)
+	v=$(printf '%s' "$v" | tr -d "\"'")
+	v=${v##*:}
+	case "$v" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$v" -ge 1 ] && [ "$v" -le 65535 ] || return 1
+	printf '%s\n' "$v"
+}
+
+json_esc() {
+	printf '%s' "$1" | tr -d '\n\r' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 # 从 WebUI 的 settings.json 读 flags.<key>。WebUI 只写差异，choice flag
 # 存的是选项字符串（如 realip/fakeip）；读不到时返回空，调用方回退 YAML。
+# OpenWrt 基础镜像带 jsonfilter（jshn）时优先用它，避免手写 JSON 解析出错。
 ui_flag() {
 	[ -s "$UI_STATE" ] || return 0
+	if command -v jsonfilter >/dev/null 2>&1; then
+		jsonfilter -i "$UI_STATE" -e "@.flags.$1" 2>/dev/null | head -n 1
+		return 0
+	fi
 	awk -v k="$1" '
-		/"flags"[[:space:]]*:/ { in_flags = 1; next }
-		in_flags && /^[[:space:]]*\}/ { in_flags = 0; next }
+		BEGIN { in_flags = 0 }
+		/^[ \t]*"flags"[ \t]*:/ {
+			if ($0 ~ /\{[ \t]*,?[ \t]*$/) in_flags = 1
+			next
+		}
+		in_flags && /^[ \t]*\}/ { in_flags = 0; next }
 		in_flags {
 			line = $0
-			sub(/^[[:space:]]*"/, "", line)
-			# line 形如 dns_mode": "realip"，key 后带一个引号；去掉后再比对。
+			sub(/^[ \t]*"/, "", line)
 			keyline = line
 			sub(/".*$/, "", keyline)
 			if (keyline == k) {
-				sub(/^[^:]*:[[:space:]]*"/, "", line)
+				sub(/^[^:]*:[ \t]*"/, "", line)
 				sub(/".*$/, "", line)
 				print line
 				exit
@@ -45,14 +71,25 @@ ui_flag() {
 # 从 WebUI 的 settings.json 读 proxies.main_proxy.addr。
 ui_proxy() {
 	[ -s "$UI_STATE" ] || return 0
+	if command -v jsonfilter >/dev/null 2>&1; then
+		jsonfilter -i "$UI_STATE" -e '@.proxies.main_proxy.addr' 2>/dev/null | head -n 1
+		return 0
+	fi
 	awk '
-		/"proxies"[[:space:]]*:/ { in_prox = 1; next }
-		in_prox && /"main_proxy"[[:space:]]*:/ { in_main = 1; next }
-		in_prox && /^[[:space:]]*\}/ { in_prox = 0; in_main = 0; next }
-		in_main && /^[[:space:]]*\}/ { in_main = 0; next }
-		in_main && /"addr"[[:space:]]*:/ {
+		BEGIN { in_prox = 0; in_main = 0 }
+		/^[ \t]*"proxies"[ \t]*:/ {
+			if ($0 ~ /\{[ \t]*,?[ \t]*$/) in_prox = 1
+			next
+		}
+		in_prox && /^[ \t]*\}/ { in_prox = 0; in_main = 0; next }
+		in_prox && /^[ \t]*"main_proxy"[ \t]*:/ {
+			if ($0 ~ /\{[ \t]*,?[ \t]*$/) in_main = 1
+			next
+		}
+		in_main && /^[ \t]*\}/ { in_main = 0; next }
+		in_main && /^[ \t]*"addr"[ \t]*:/ {
 			line = $0
-			sub(/^[^:]*:[[:space:]]*"/, "", line)
+			sub(/^[^:]*:[ \t]*"/, "", line)
 			sub(/".*$/, "", line)
 			print line
 			exit
@@ -64,7 +101,8 @@ mode() {
 	# WebUI 的实际生效值优先；只接受已知选项，避免异常值带进 LuCI。
 	v=$(ui_flag dns_mode)
 	case "$v" in realip|fakeip) echo "$v"; return ;; esac
-	awk '/- tag:[[:space:]]*dns_mode/{f=1} f && /^[[:space:]]*default:/{print $2; exit}' "$FLAGS" 2>/dev/null
+	v=$(awk '/- tag:[[:space:]]*dns_mode/{f=1} f && /^[[:space:]]*default:/{print $2; exit}' "$FLAGS" 2>/dev/null)
+	case "$v" in realip|fakeip) echo "$v" ;; esac
 }
 
 socks() {
@@ -77,7 +115,7 @@ socks() {
 override() {
 	# 保留字段供 LuCI 判断"WebUI 是否保存过设置"；get 已读取实际值，
 	# 因此这里仅表示存在自定义差异，不再意味着 YAML 修改会被覆盖。
-	if [ -s "$UI_STATE" ] && grep -qE '"(dns_mode|main_proxy|addr)"' "$UI_STATE" 2>/dev/null; then
+	if [ -s "$UI_STATE" ] && { [ -n "$(ui_flag dns_mode)" ] || [ -n "$(ui_proxy)" ]; }; then
 		echo true
 	else
 		echo false
@@ -108,17 +146,31 @@ tz() {
 	printf 'offset=%s\nname=%s\n' "$off" "$name"
 }
 
-# 应用自己写的日志文件：先从配置里找（file/path 类字段），再退回已知位置。
-# 以前只 tail /tmp/mosdns.log，上游改日志名之后就长期显示“暂无”。
+# 应用自己写的日志文件：先从主配置（log.file）与 settings.yaml 里找
+# file/path 类字段，再退回已知位置。以前只 tail /tmp/mosdns.log 且只读
+# settings.yaml（日志路径实际写在 config_custom.yaml 的 log.file 里），
+# 上游改日志名后会长期显示“暂无”。
 log_files() {
 	awk '
 		/^[ \t]*(file|path|log|logfile|log_file):[ \t]/ {
 			v = $0
 			sub(/^[^:]*:[ \t]*/, "", v)
-			gsub(/^["'\'']|["'\''][ \t]*$/, "", v)
-			if (v ~ /^\// && (v ~ /\.log$/ || v ~ /^\/tmp\//)) print v
+			sub(/[ \t]*(#.*)?$/, "", v)
+			print v
 		}
-	' "$SETTINGS" 2>/dev/null | head -n 3
+	' "$CONF" "$SETTINGS" 2>/dev/null | tr -d "\"'" | awk '/^\// && (/\.log$/ || /^\/tmp\//)' | head -n 5
+}
+
+# 配置里的日志路径 + 已知回退位置，去重后逐个输出（避免同一文件被
+# tail/清空两次，也避免把清除计数算重）。
+log_paths() {
+	seen=' '
+	for f in $(log_files) /tmp/atomdns.log /tmp/mosdns.log; do
+		[ -n "$f" ] || continue
+		case "$seen" in *" $f "*) continue ;; esac
+		seen="$seen$f "
+		printf '%s\n' "$f"
+	done
 }
 
 logs() {
@@ -127,7 +179,7 @@ logs() {
 	echo "@SERVICE"
 	logread 2>/dev/null | grep -i atomdns | tail -n "$n"
 	echo "@APP"
-	for f in $(log_files) /tmp/atomdns.log /tmp/mosdns.log; do
+	for f in $(log_paths); do
 		[ -f "$f" ] || continue
 		tail -n "$n" "$f" 2>/dev/null && break
 	done
@@ -139,7 +191,7 @@ logs() {
 # 偏移（非 O_APPEND），文件开头可能短暂出现空洞，重启服务即恢复正常。
 clear_logs() {
 	cleared=0
-	for f in $(log_files) /tmp/atomdns.log /tmp/mosdns.log; do
+	for f in $(log_paths); do
 		[ -f "$f" ] || continue
 		# 路径已由 log_files() 限制为 .log 或 /tmp/ 下的绝对路径；
 		# 再挡一次符号链接，避免清空指向别处的链接。
@@ -156,20 +208,27 @@ clear_logs() {
 	echo "已清空 $cleared 个应用日志文件"
 }
 
+# 只替换指定 tag 块里的 key；找不到 tag 或 key 时返回失败，由调用方回滚。
+# 旧实现不校验是否命中，且 inb 遇到下一个 tag 不会复位，key 缺失时可能
+# 悄悄改到后面别的插件的同名字段。
 replace_block() {
-	# $1 file, $2 tag, $3 option key (default/addr), $4 new value (awk source text)
 	file=$1; tag=$2; key=$3; val=$4
 	tmp="$file.atomdns-tmp"
 	awk -v tag="$tag" -v key="$key" -v val="$val" '
-		$0 ~ "- tag:[ \t]*" tag "([ \t]|$)" { inb = 1 }
-		inb && $0 ~ "^[ \t]*" key ":" {
+		BEGIN { inb = 0; done = 0 }
+		$0 ~ "^[ \t]*-[ \t]*tag:[ \t]*" {
+			inb = ($0 ~ "^[ \t]*-[ \t]*tag:[ \t]*" tag "([ \t]|$)") ? 1 : 0
+		}
+		inb && !done && $0 ~ "^[ \t]*" key ":" {
 			indent = $0
 			sub(/[^ \t].*$/, "", indent)
 			$0 = indent key ": " val
 			inb = 0
+			done = 1
 		}
 		{ print }
-	' "$file" > "$tmp" || return 1
+		END { exit (done ? 0 : 1) }
+	' "$file" > "$tmp" || { rm -f "$tmp"; echo "未找到 $tag.$key，配置未修改" >&2; return 1; }
 	cat "$tmp" > "$file"
 	rm -f "$tmp"
 }
@@ -189,34 +248,104 @@ commit_file() {
 	if ! "$@" || ! validate; then
 		cp "$backup" "$file"
 		rm -f "$backup"
-		echo "配置未通过校验，已回滚" >&2
+		echo "写入失败或配置未通过校验，已回滚" >&2
 		return 1
 	fi
 	rm -f "$backup"
 }
 
+# 粗查 JSON 括号/引号是否配平：dropper 只按整行删除字段，配平通过即可
+# 排除截断、行结构判断失误导致的半截文件；进一步解析由程序自身校验。
+json_balanced() {
+	[ -s "$1" ] || return 0
+	awk '
+		BEGIN { depth = 0; in_str = 0; esc = 0; bad = 0 }
+		{
+			n = length($0)
+			for (i = 1; i <= n; i++) {
+				c = substr($0, i, 1)
+				if (in_str) {
+					if (esc) esc = 0
+					else if (c == "\\") esc = 1
+					else if (c == "\"") in_str = 0
+					continue
+				}
+				if (c == "\"") { in_str = 1; continue }
+				if (c == "{" || c == "[") depth++
+				else if (c == "}" || c == "]") {
+					depth--
+					if (depth < 0) bad = 1
+				}
+			}
+		}
+		END { exit (bad || in_str || depth != 0) ? 1 : 0 }
+	' "$1"
+}
+
 # 从 settings.json 删除 flags.<key> 这一行。flags section 会保留为空对象，
 # WebUI 下次读取时回退到 YAML 默认值；这比在 shell 里重写 JSON 更安全。
+# 只处理标准多行 pretty JSON（上游 2 空格缩进、对象独占多行）；遇到内联
+# 单行 JSON 无法安全删除时返回失败，由 commit_synced 整体回滚。
 ui_drop_flag() {
 	[ -s "$UI_STATE" ] || return 0
 	awk '
-		/"flags"[[:space:]]*:/ { in_flags = 1; print; next }
-		in_flags && /^[[:space:]]*\}/ { in_flags = 0; print; next }
-		in_flags && /^[[:space:]]*"dns_mode":/ { next }
-		{ print }
+		BEGIN { in_flags = 0; bad = 0 }
+		{
+			line = $0
+			if (!in_flags && line ~ /"flags"[ \t]*:/) {
+				# flags 字段必须独占一行开头，否则是内联/压缩 JSON，无法安全删行
+				if (line !~ /^[ \t]*"flags"[ \t]*:/) { bad = 1; exit }
+				if (line ~ /\{[ \t]*,?[ \t]*$/) { in_flags = 1; print; next }
+				if (line ~ /"dns_mode"[ \t]*:/) { bad = 1; exit }
+				print; next
+			}
+			if (in_flags) {
+				if (line ~ /^[ \t]*\}/) { in_flags = 0; print; next }
+				if (line ~ /^[ \t]*"dns_mode"[ \t]*:/) { next }
+			}
+			else if (line ~ /"dns_mode"[ \t]*:/) {
+				# dns_mode 出现在 flags 块之外：结构与预期不符，宁可回滚
+				bad = 1; exit
+			}
+			print
+		}
+		END { exit (bad || in_flags) ? 1 : 0 }
 	' "$UI_STATE"
 }
 
-# 从 settings.json 删除 proxies.main_proxy.addr 这一行。
+# 从 settings.json 删除 proxies.main_proxy.addr 这一行（同上，只处理多行格式）。
 ui_drop_proxy() {
 	[ -s "$UI_STATE" ] || return 0
 	awk '
-		/"proxies"[[:space:]]*:/ { in_prox = 1; print; next }
-		in_prox && /"main_proxy"[[:space:]]*:/ { in_main = 1; print; next }
-		in_prox && /^[[:space:]]*\}/ { in_prox = 0; in_main = 0; print; next }
-		in_main && /^[[:space:]]*\}/ { in_main = 0; print; next }
-		in_main && /"addr"[[:space:]]*:/ { next }
-		{ print }
+		BEGIN { st = 0; bad = 0 }
+		{
+			line = $0
+			if (st == 0 && line ~ /"proxies"[ \t]*:/) {
+				# proxies 字段必须独占一行开头，否则是内联/压缩 JSON，无法安全删行
+				if (line !~ /^[ \t]*"proxies"[ \t]*:/) { bad = 1; exit }
+				if (line ~ /\{[ \t]*,?[ \t]*$/) { st = 1; print; next }
+				if (line ~ /"main_proxy"/ || line ~ /"addr"/) { bad = 1; exit }
+				print; next
+			}
+			if (st == 1) {
+				if (line ~ /^[ \t]*\}/) { st = 0; print; next }
+				if (line ~ /"main_proxy"[ \t]*:/) {
+					if (line !~ /^[ \t]*"main_proxy"[ \t]*:/) { bad = 1; exit }
+					if (line ~ /\{[ \t]*,?[ \t]*$/) { st = 2; print; next }
+					if (line ~ /"addr"/) { bad = 1; exit }
+					print; next
+				}
+				print; next
+			}
+			if (st == 2) {
+				if (line ~ /^[ \t]*\}/) { st = 1; print; next }
+				if (line ~ /^[ \t]*"addr"[ \t]*:/) { next }
+				print; next
+			}
+			if (line ~ /"main_proxy"[ \t]*:/) { bad = 1; exit }
+			print
+		}
+		END { exit (bad || st != 0) ? 1 : 0 }
 	' "$UI_STATE"
 }
 
@@ -234,12 +363,12 @@ commit_synced() {
 		cp "$backup" "$file"
 		rm -f "$backup"
 		[ "$ui_had" -eq 1 ] && rm -f "$ui_bak"
-		echo "配置未通过校验，已回滚" >&2
+		echo "写入失败或配置未通过校验，已回滚" >&2
 		return 1
 	fi
 
 	if [ "$ui_had" -eq 1 ]; then
-		if ! "$dropper" > "$ui_tmp" || ! validate; then
+		if ! "$dropper" > "$ui_tmp" || ! json_balanced "$ui_tmp" || ! validate; then
 			cp "$backup" "$file"
 			cp "$ui_bak" "$UI_STATE"
 			rm -f "$backup" "$ui_bak" "$ui_tmp"
@@ -249,6 +378,37 @@ commit_synced() {
 		cat "$ui_tmp" > "$UI_STATE"
 	fi
 	rm -f "$backup" "$ui_bak" "$ui_tmp"
+}
+
+# SOCKS5 地址只允许字面 IP + 端口（IPv4 点分/方括号 IPv6），禁止域名，
+# 避免 AtomDNS 为了连代理去解析域名而与代理组形成 DNS 回环。
+# 旧实现用 case 通配 `[0-9]*.[0-9]*...`，`*` 可吞任意字符（1abc.2.3.4 也会过）。
+valid_socks() {
+	[ -z "$1" ] && return 0
+	awk -v s="$1" '
+		function valid_port(p) {
+			return p ~ /^[0-9]+$/ && p + 0 >= 1 && p + 0 <= 65535
+		}
+		BEGIN {
+			if (s ~ /^\[[0-9A-Fa-f:]+\]:[0-9]+$/) {
+				i = index(s, "]")
+				host = substr(s, 2, i - 2)
+				port = substr(s, i + 2)
+				colons = gsub(/:/, ":", host)
+				if (colons < 2 || host ~ /:::/) exit 1
+				exit (valid_port(port) ? 0 : 1)
+			}
+			n = split(s, a, ":")
+			if (n != 2) exit 1
+			if (!valid_port(a[2])) exit 1
+			m = split(a[1], o, "\\.")
+			if (m != 4) exit 1
+			for (i = 1; i <= 4; i++) {
+				if (o[i] !~ /^[0-9]+$/ || length(o[i]) > 3 || o[i] + 0 > 255) exit 1
+			}
+			exit 0
+		}
+	'
 }
 
 # LuCI 视图的源码位置与原生资源戳来源。
@@ -276,7 +436,7 @@ bump_stamp() {
 case "${1:-}" in
 	get)
 		printf '{"port":"%s","mode":"%s","socks":"%s","override":%s}\n' \
-			"$(port)" "$(mode)" "$(socks)" "$(override)"
+			"$(port)" "$(mode)" "$(json_esc "$(socks)")" "$(override)"
 		;;
 	schema)
 		schema
@@ -299,25 +459,48 @@ case "${1:-}" in
 	set-port)
 		case "${2:-}" in ''|*[!0-9]*) echo "bad port" >&2; exit 2 ;; esac
 		[ "$2" -ge 1 ] && [ "$2" -le 65535 ] || { echo "bad port" >&2; exit 2; }
-		# 只改第一条 listen（本地 DNS 监听），并保留原绑定地址
-		# （":5335" / "0.0.0.0:5335" / "[::]:5335"）。原来的 sed 是全局替换，
-		# 配置里第二条 listen（IPv6 / 其它 server 段）会被一起改掉。
+		# 只改第一条 listen（本地 DNS 监听），并保留原绑定地址与引号风格
+		# （":5335" / "0.0.0.0:5335" / "[::]:5335" / 5335）。
 		set_port() {
-			awk -v port="$1" '
-				!done && /^[ \t]*listen:[ \t]*"/ {
-					if (match($0, /[0-9]+"[ \t]*(#.*)?$/)) {
-						m = substr($0, RSTART, RLENGTH)
-						q = index(m, "\"")
-						$0 = substr($0, 1, RSTART - 1) port substr(m, q)
-						done = 1
+			awk -v port="$1" -v sq="'" '
+				BEGIN { dq = "\""; seen = 0; done = 0 }
+				{
+					if (!seen && $0 ~ /^[ \t]*listen:[ \t]*/) {
+						seen = 1
+						line = $0
+						comment = ""
+						if (match(line, /[ \t]+#.*$/)) {
+							comment = substr(line, RSTART)
+							line = substr(line, 1, RSTART - 1)
+						}
+						trail = line
+						sub(/[ \t]+$/, "", trail)
+						pad = substr(line, length(trail) + 1)
+						line = trail
+						quote = ""
+						last = substr(line, length(line), 1)
+						if (last == dq || last == sq) {
+							quote = last
+							line = substr(line, 1, length(line) - 1)
+						}
+						if (line ~ /:[0-9]+$/) {
+							sub(/:[0-9]+$/, ":" port, line)
+							$0 = line quote pad comment
+							done = 1
+						}
 					}
+					print
 				}
-				{ print }
-			' "$CONF" > "$CONF.atomdns-tmp" || return 1
+				END { exit (done ? 0 : 1) }
+			' "$CONF" > "$CONF.atomdns-tmp" || {
+				rm -f "$CONF.atomdns-tmp"
+				echo "未找到可修改的 listen 行" >&2
+				return 1
+			}
 			[ -s "$CONF.atomdns-tmp" ] || { rm -f "$CONF.atomdns-tmp"; return 1; }
 			cat "$CONF.atomdns-tmp" > "$CONF"
 			rm -f "$CONF.atomdns-tmp"
-			grep -qE "^[[:space:]]*listen:[[:space:]]*\"[\":0-9a-fA-F.]*:${1}\"([[:space:]]*(#.*)?)?$" "$CONF" || return 1
+			[ "$(port)" = "$1" ]
 		}
 		commit_file "$CONF" "$CONF.atomdns-bak" set_port "$2" || exit 1
 		;;
@@ -333,18 +516,12 @@ case "${1:-}" in
 		commit_synced "$FLAGS" "$FLAGS.atomdns-bak" set_dns_mode "$2" ui_drop_flag || exit 1
 		;;
 	set-socks)
-		# 只允许 IP:端口。填域名会让 AtomDNS 为了连代理去解析该域名，
-		# 国外组又走代理，容易形成 DNS 回环。
 		s=${2:-}
 		if [ -n "$s" ]; then
-			case "$s" in
-				\[*\]:[0-9]*) ;;
-				[0-9]*.[0-9]*.[0-9]*.[0-9]*:[0-9]*) ;;
-				*) echo "SOCKS 地址必须是 IP:端口（如 127.0.0.1:5330），不能用域名" >&2; exit 2 ;;
-			esac
-			port=${s##*:}
-			case "$port" in ''|*[!0-9]*) echo "bad socks port" >&2; exit 2 ;; esac
-			[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { echo "bad socks port" >&2; exit 2; }
+			valid_socks "$s" || {
+				echo "SOCKS 地址必须是 IP:端口（如 127.0.0.1:5330），不能用域名" >&2
+				exit 2
+			}
 		fi
 		# 一律用已校验过的 $s（脚本开了 set -u，漏参数时 $2 会直接报错）
 		set_socks() { replace_block "$SETTINGS" main_proxy addr "\"$1\""; }
