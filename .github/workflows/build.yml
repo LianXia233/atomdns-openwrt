@@ -175,6 +175,10 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           # 三类事件都要给出版本号：
@@ -182,28 +186,34 @@ jobs:
           # - pull_request 的 GITHUB_REF_NAME 是 “<n>/merge”，不是版本号，
           #   这里退回 Makefile 的 PKG_VERSION 缺省值，只做构建演练
           #   （release job 的 if 条件本来就不会在 PR 上触发发布）。
-          case "${GITHUB_EVENT_NAME}" in
-            workflow_dispatch) V="${{ inputs.version }}" ;;
+          # 所有来自事件/输入的值都经环境变量传入，不直接拼接进脚本，避免注入。
+          case "${EVENT_NAME}" in
+            workflow_dispatch) V="${INPUT_VERSION}" ;;
             pull_request)
-              V="v$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile)"
+              V="v$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile | head -n1)"
               echo "PR 构建演练：版本取 Makefile 缺省 ${V}" ;;
-            *) V="${GITHUB_REF_NAME}" ;;
+            *) V="${REF_NAME}" ;;
           esac
-          case "$V" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "version must look like vX.Y.Z (got '$V')" >&2; exit 1 ;;
-          esac
+          # 严格校验：tag/dispatch 输入会进入后续 shell、文件名和 gh 参数，
+          # 不能再接受 `v1.2.3;...` 这类带额外字符的值。
+          if ! printf '%s' "$V" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "version must look like vX.Y.Z (got '$V')" >&2
+            exit 1
+          fi
           echo "tag=$V" >> "$GITHUB_OUTPUT"
           echo "number=${V#v}" >> "$GITHUB_OUTPUT"
           # apk 的 -rN 从 Makefile 读，避免 CI 与 Makefile 两边各写一份
-          PR=$(sed -n 's/^PKG_RELEASE?=\(.*\)$/\1/p' Makefile)
-          [ -n "$PR" ] || { echo "Makefile 里没有 PKG_RELEASE?=" >&2; exit 1; }
+          PR=$(sed -n 's/^PKG_RELEASE?=\(.*\)$/\1/p' Makefile | head -n1)
+          case "$PR" in
+            ''|*[!0-9]*) echo "Makefile 里没有合法的 PKG_RELEASE?=（得到 '$PR'）" >&2; exit 1 ;;
+          esac
           echo "package_release=$PR" >> "$GITHUB_OUTPUT"
           # 复现构建的时间基准：优先本次提交的时间，取不到就用缺省值
           STAMP=$(git log -1 --pretty=%ct 2>/dev/null || true)
-          echo "epoch=${STAMP:-1794268800}" >> "$GITHUB_OUTPUT"
+          case "$STAMP" in ''|*[!0-9]*) STAMP=1794268800 ;; esac
+          echo "epoch=$STAMP" >> "$GITHUB_OUTPUT"
           # 版本号必须与 Makefile 缺省一致，或有意识地在 make 时覆盖
-          MV=$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile)
+          MV=$(sed -n 's/^PKG_VERSION?=\(.*\)$/\1/p' Makefile | head -n1)
           if [ "${MV}" != "${V#v}" ]; then
             echo "::warning::Makefile 的 PKG_VERSION?=${MV}，本次 tag 是 ${V}；构建时会以 tag 为准"
           fi
@@ -251,9 +261,13 @@ jobs:
 
       - name: Show plan
         shell: bash
+        env:
+          PLAN_TAG: ${{ steps.version.outputs.tag }}
+          PLAN_RELEASE: ${{ steps.version.outputs.package_release }}
+          PLAN_MATRIX: ${{ steps.plan.outputs.matrix }}
         run: |
-          echo "tag=${{ steps.version.outputs.tag }} release=r${{ steps.version.outputs.package_release }}"
-          echo '${{ steps.plan.outputs.matrix }}' | python3 -m json.tool
+          echo "tag=${PLAN_TAG} release=r${PLAN_RELEASE}"
+          printf '%s\n' "$PLAN_MATRIX" | python3 -m json.tool
 
   binary:
     name: Build ${{ matrix.binary }} static binary
@@ -360,6 +374,10 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       SDK_BASE: ${{ matrix.sdk_base }}
+      SDK_SOURCE: ${{ matrix.source }}
+      BOARD: ${{ matrix.board }}
+      SUBTARGET: ${{ matrix.subtarget }}
+      BINARY: ${{ matrix.binary }}
       SOURCE_DATE_EPOCH: ${{ needs.prepare.outputs.epoch }}
       UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
       CONFIG_SHA256: ${{ needs.prepare.outputs.config_sha256 }}
@@ -384,7 +402,7 @@ jobs:
           curl -fsSL --connect-timeout 20 --max-time 300 --retry 5 --retry-all-errors -o /tmp/config_rust.zip \
             "https://github.com/${UPSTREAM_REPO}/releases/download/${UPSTREAM_TAG}/config_rust.zip"
           echo "${CONFIG_SHA256}  /tmp/config_rust.zip" | sha256sum -c -
-          ./build-bundle.sh "out/atomdns-linux-${{ matrix.binary }}.tar.gz" /tmp/config_rust.zip dist
+          ./build-bundle.sh "out/atomdns-linux-${BINARY}.tar.gz" /tmp/config_rust.zip dist
           HASH=$(sha256sum "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -d' ' -f1)
           echo "BUNDLE_HASH=$HASH" >> "$GITHUB_ENV"
           # 源包随 Release 发布：本地/他人可直接下载对应架构的 tar.gz 离线打包，
@@ -392,18 +410,18 @@ jobs:
           echo "$HASH  atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" \
             > "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz.sha256"
           {
-            echo "### ${ARCH} 源包 / 通用 apk（SDK: ${{ matrix.source }}）"
+            echo "### ${ARCH} 源包 / 通用 apk（SDK: ${SDK_SOURCE}）"
             echo
             echo "- sha256: \`$HASH\`"
             echo "- 体积：$(du -h "dist/atomdns-openwrt-${VERSION}-${ARCH}.tar.gz" | cut -f1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # --- OpenWrt / ImmortalWrt SDK: packaging only (no Rust inside OpenWrt) ---
-      - name: Download and verify the ${{ matrix.source }} SDK (shared by all distros)
+      - name: Download and verify the OpenWrt SDK (shared by all distros)
         shell: bash
         run: |
           set -euo pipefail
-          DIR="${SDK_BASE}/${{ matrix.board }}/${{ matrix.subtarget }}"
+          DIR="${SDK_BASE}/${BOARD}/${SUBTARGET}"
           PAGE=$(curl -fsSL --retry 5 --retry-all-errors "$DIR/")
           FILE=$(printf '%s\n' "$PAGE" \
             | grep -oE '[a-z0-9._-]*sdk-[^"<>]+\.tar\.zst' | sort -u | head -n1)
@@ -467,15 +485,6 @@ jobs:
           # OpenWrt 25.12 / SNAPSHOT / ImmortalWrt 25.12）。
           cp "$APK" "$GITHUB_WORKSPACE/dist/${NAME}-${ARCH}.apk"
 
-      - name: Write checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist
-          ls -l
-          sha256sum *.apk > SHA256SUMS
-          cat SHA256SUMS
-
       - name: Upload apk artifact
         uses: actions/upload-artifact@v7
         with:
@@ -484,7 +493,6 @@ jobs:
             dist/*.apk
             dist/*.tar.gz
             dist/*.tar.gz.sha256
-            dist/SHA256SUMS
           if-no-files-found: error
 
   release:
@@ -510,11 +518,11 @@ jobs:
         id: notes
         shell: bash
         env:
+          TAG: ${{ needs.prepare.outputs.tag }}
           UPSTREAM_TAG: ${{ needs.prepare.outputs.upstream_tag }}
           UPSTREAM_COMMIT: ${{ needs.prepare.outputs.upstream_commit }}
         run: |
           set -euo pipefail
-          TAG="${{ needs.prepare.outputs.tag }}"
           NOTES="docs/release-${TAG}.md"
           [ -f "$NOTES" ] || NOTES="docs/release-notes.md"
           OUT=/tmp/atomdns-release-notes.md
@@ -533,20 +541,20 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          NOTES_PATH: ${{ steps.notes.outputs.path }}
         run: |
           set -euo pipefail
-          # 1) 重算总校验和（每个 job 都带自己的 SHA256SUMS，合并后会互相覆盖）
-          find dist -maxdepth 1 -name 'SHA256SUMS' -delete
+          shopt -s nullglob
+
+          # 1) 重算总校验和（各架构 artifact 合并到同一个 dist/，在这里统一生成）
           ( cd dist && sha256sum *.apk | sort -k2 > SHA256SUMS )
 
-          # 2) 源包按 arch 去重：每个 arch 只有一份 tar.gz（旧矩阵里
-          #    同一 arch 的三条发行线会各带一份）。只保留内容与自带
-          #    sha256 一致的副本。
-          shopt -s nullglob
+          # 2) 源包收集：每个 arch 只有一份 tar.gz。只保留内容与自带
+          #    sha256 一致的副本（.sha256 是 “<hash>  <name>” 两个空格，
+          #    必须用 awk 取字段，cut -d' ' 的第二段会是空串）。
           rm -rf /tmp/srcpick && mkdir -p /tmp/srcpick
           for meta in dist/*.tar.gz.sha256; do
-            # 必须用 awk 取字段：.sha256 是 “<hash>  <name>” 两个空格，
-            # cut -d' ' 的第二段会是空串（原实现就是这样，导致源包永远收集不到）
             expected=$(awk '{ print $1; exit }' "$meta")
             name=$(awk '{ print $2; exit }' "$meta")
             if [ -n "$name" ] && [ -f "dist/$name" ] &&
@@ -555,12 +563,12 @@ jobs:
             fi
           done
           rm -f dist/*.tar.gz dist/*.tar.gz.sha256
-          if ! compgen -G '/tmp/srcpick/*.tar.gz' ; then
-            echo "::warning::没有通过校验的源包可发布"
-          else
+          if compgen -G '/tmp/srcpick/*.tar.gz'; then
             cp /tmp/srcpick/*.tar.gz dist/
+            ( cd dist && sha256sum *.tar.gz | sort -k2 > SOURCE_SHA256SUMS )
+          else
+            echo "::warning::没有通过校验的源包可发布"
           fi
-          ( cd dist && sha256sum *.tar.gz | sort -k2 > SOURCE_SHA256SUMS )
 
           # 3) 断言数量，再发布
           APKS=( "$PWD"/dist/*.apk )
@@ -568,12 +576,13 @@ jobs:
           echo "apk: ${#APKS[@]} 个，源包: ${#TARBALLS[@]} 个"
           [ "${#APKS[@]}" -ge 1 ] || { echo "::error::dist/ 里没有 apk"; exit 1; }
           ASSETS=( "${APKS[@]}" "$PWD/dist/SHA256SUMS" )
-          [ "${#TARBALLS[@]}" -ge 1 ] && ASSETS+=( "${TARBALLS[@]}" "$PWD/dist/SOURCE_SHA256SUMS" )
+          if [ "${#TARBALLS[@]}" -ge 1 ]; then
+            ASSETS+=( "${TARBALLS[@]}" "$PWD/dist/SOURCE_SHA256SUMS" )
+          fi
 
           # 绝对路径 + 已经在仓库根目录，glob 不再依赖 cwd（这里曾经因为
           # 在 cd dist 之后构造数组而把字面量 'dist/*.apk' 传给 gh，导致发布失败）
-          TAG="${{ needs.prepare.outputs.tag }}"
-          NOTES="${{ steps.notes.outputs.path }}"
+          NOTES="$NOTES_PATH"
           if [ ! -f "$NOTES" ]; then
             echo "::warning::发布说明生成失败，将使用自动生成的说明"
           fi
