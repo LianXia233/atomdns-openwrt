@@ -10,9 +10,9 @@
 # Every change is reversible: the original dnsmasq settings are snapshotted in
 # /etc/atomdns/dns-takeover.state and restored by `restore`.
 #
-# 失败即回滚：接管过程中任何一步失败（进程没起来 / 端口没监听 / nft 建不了），
-# 都必须把 dnsmasq 还原。否则上一次会话写进 overlay 的 noresolv+单上游
-# 会在重启后（nft 表是运行时的，重启即消失）把全网 DNS 直接打死。
+# 失败即回滚：接管过程中任何一步失败（进程没起来 / 端口没监听 / nft 建不了 /
+# dnsmasq 切换失败），都必须把 dnsmasq 还原。否则上一次会话写进 overlay 的
+# noresolv+单上游会在重启后（nft 表是运行时的，重启即消失）把全网 DNS 直接打死。
 set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -25,7 +25,11 @@ fi
 
 CONF=/etc/atomdns/config_custom.yaml
 STATE=/etc/atomdns/dns-takeover.state
-WANT=/etc/atomdns/takeover.wanted
+# 接管意图只代表本次运行：放 /tmp，重启即清空，apply 成功后才写入。
+# 放 /etc（旧版路径）会让重启后的 watchdog 在 apply 尚未确认进程健康前，
+# 就拿着上一次会话遗留的意愿把 dnsmasq 指回一个可能还没监听的端口。
+WANT=/tmp/atomdns-dnsctl.wanted
+LEGACY_WANT=/etc/atomdns/takeover.wanted
 MODE=/etc/atomdns/takeover.mode
 FAILS=/tmp/atomdns-dnsctl.fails
 TABLE=atomdns
@@ -52,8 +56,22 @@ lan_if() {
 }
 
 port() {
-	# listen 的值形如 ":5335" 或 "0.0.0.0:5335"，取最后一个冒号后的端口。
-	awk -F'"' '/^[ \t]*listen:/ { v = $2; sub(/^.*:/, "", v); print v; exit }' "$CONF" 2>/dev/null
+	# listen 的值形如 ":5335" / "0.0.0.0:5335" / '[::]:5335' / 5335（引号可选），
+	# 取最后一个冒号后的端口；解析不出合法端口时返回非零。
+	v=$(awk '
+		/^[ \t]*listen:/ {
+			line = $0
+			sub(/^[ \t]*listen:[ \t]*/, "", line)
+			sub(/[ \t]*(#.*)?$/, "", line)
+			print line
+			exit
+		}
+	' "$CONF" 2>/dev/null)
+	v=$(printf '%s' "$v" | tr -d "\"'")
+	v=${v##*:}
+	case "$v" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$v" -ge 1 ] && [ "$v" -le 65535 ] || return 1
+	printf '%s\n' "$v"
 }
 
 listening() {
@@ -95,8 +113,12 @@ snapshot() {
 # 快照之后 dnsmasq 若被 HomeProxy/手工 uci 改过，restore 会把那份改动一起盖掉。
 # 不静默处理：先告警，让用户知道还原的是接管前的值。
 drift_warn() {
-	p=$(port)
-	[ -n "$p" ] || p=5335
+	# 优先用接管时记录的实际端口：配置里的 listen 之后被改/写坏时，
+	# 当前 dnsmasq 上游仍是我们上次写入的 127.0.0.1#<旧端口>，不应误报"被其它程序改动"。
+	p=$(sed -n 's/^takeover_port=//p' "$STATE" 2>/dev/null | tail -n1)
+	if [ -z "$p" ]; then
+		p=$(port) || p=5335
+	fi
 	cur=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ')
 	case " $cur " in
 		*" 127.0.0.1#$p "*) return 0 ;;     # 还是接管后的样子
@@ -107,12 +129,37 @@ drift_warn() {
 	echo "注意: dnsmasq 上游已被其它程序改为 '$cur'，现按接管前快照（$(sed -n 's/^saved_at=//p' "$STATE")）还原"
 }
 
+dnsmasq_taken_over() {
+	[ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null)" = "1" ] || return 1
+	srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ')
+	[ "$(trim "$srv")" = "127.0.0.1#$1" ]
+}
+
+# 把 dnsmasq 上游指向 AtomDNS；已经是目标状态时不重启 dnsmasq
+# （切换 relay/direct 只需改 nft 跳转目标，重启 dnsmasq 会造成一次无谓的解析中断）。
 apply_dnsmasq() {
-	snapshot
-	uci set dhcp.@dnsmasq[0].noresolv='1'
-	uci -q delete dhcp.@dnsmasq[0].server
-	uci add_list dhcp.@dnsmasq[0].server="127.0.0.1#$1"
-	uci commit dhcp
+	dnsmasq_taken_over "$1" && return 0
+	new_state=0
+	if [ ! -f "$STATE" ]; then
+		snapshot
+		new_state=1
+	fi
+	if ! uci set dhcp.@dnsmasq[0].noresolv='1'; then
+		uci -q revert dhcp 2>/dev/null
+		[ "$new_state" = 1 ] && rm -f "$STATE"
+		return 1
+	fi
+	uci -q delete dhcp.@dnsmasq[0].server || true
+	if ! uci add_list dhcp.@dnsmasq[0].server="127.0.0.1#$1" || ! uci commit dhcp; then
+		uci -q revert dhcp 2>/dev/null
+		[ "$new_state" = 1 ] && rm -f "$STATE"
+		return 1
+	fi
+	if grep -q '^takeover_port=' "$STATE" 2>/dev/null; then
+		sed -i "s/^takeover_port=.*/takeover_port=$1/" "$STATE"
+	else
+		echo "takeover_port=$1" >> "$STATE"
+	fi
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1
 }
 
@@ -121,29 +168,84 @@ restore_dnsmasq() {
 	drift_warn
 	nr=$(sed -n 's/^noresolv=//p' "$STATE" | head -n1)
 	if [ -n "$nr" ]; then
-		uci set dhcp.@dnsmasq[0].noresolv="$nr"
+		uci set dhcp.@dnsmasq[0].noresolv="$nr" || uci -q revert dhcp 2>/dev/null
 	else
-		uci -q delete dhcp.@dnsmasq[0].noresolv
+		uci -q delete dhcp.@dnsmasq[0].noresolv || true
 	fi
-	uci -q delete dhcp.@dnsmasq[0].server
+	uci -q delete dhcp.@dnsmasq[0].server || true
 	sed -n 's/^server=//p' "$STATE" | while IFS= read -r s; do
 		[ -n "$s" ] && uci add_list dhcp.@dnsmasq[0].server="$s"
 	done
-	uci commit dhcp
+	if ! uci commit dhcp; then
+		uci -q revert dhcp 2>/dev/null
+		echo "注意: dnsmasq 配置提交失败" >&2
+	fi
 	rm -f "$STATE"
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1
 }
 
-apply_nft() {
+# 生成原子替换 inet $TABLE 的 nft 脚本：add+delete 先清空旧表（表不存在时
+# add 会先建一个空表），再在同一事务里重建表/链/规则。nft -f 的事务是原子的：
+# 要么整套新表生效，要么旧表保持不变，不会留下"有表无规则"的半成品。
+nft_batch_rules() {
+	ifaces=$1; target=$2
+	[ -n "$ifaces" ] || return 1
+	case "$target" in ''|*[!0-9]*) return 1 ;; esac
+	rules=
+	for dev in $ifaces; do
+		case "$dev" in
+			''|*[!A-Za-z0-9_.:@-]*) echo "LAN 接口名非法: $dev" >&2; return 1 ;;
+		esac
+		rules="$rules
+    iifname \"$dev\" udp dport 53 counter redirect to :$target comment \"atomdns-lan-dns\"
+    iifname \"$dev\" tcp dport 53 counter redirect to :$target comment \"atomdns-lan-dns\""
+	done
+	printf 'add table inet %s\ndelete table inet %s\ntable inet %s {\n  chain prerouting {\n    type nat hook prerouting priority %s; policy accept;%s\n  }\n}\n' \
+		"$TABLE" "$TABLE" "$TABLE" "$PRIO" "$rules"
+}
+
+# 老版本 nft 或受限环境无法走批量模式时的回退：逐条命令，任何一步失败都删表，
+# 避免留下半成品被 status 误判成"已接管"。
+apply_nft_legacy() {
 	nft delete table inet "$TABLE" 2>/dev/null
 	nft add table inet "$TABLE" || return 1
 	if ! nft add chain inet "$TABLE" prerouting "{ type nat hook prerouting priority $PRIO; policy accept; }"; then
-		# 极小概率与另一个进程删除表冲突，重建一次再试。
 		nft add table inet "$TABLE" 2>/dev/null
-		nft add chain inet "$TABLE" prerouting "{ type nat hook prerouting priority $PRIO; policy accept; }" || return 1
+		nft add chain inet "$TABLE" prerouting "{ type nat hook prerouting priority $PRIO; policy accept; }" || {
+			nft delete table inet "$TABLE" 2>/dev/null
+			return 1
+		}
 	fi
-	nft add rule inet "$TABLE" prerouting iifname "$1" udp dport 53 counter redirect to ":$2" comment "atomdns-lan-dns" || return 1
-	nft add rule inet "$TABLE" prerouting iifname "$1" tcp dport 53 counter redirect to ":$2" comment "atomdns-lan-dns" || return 1
+	for dev in $1; do
+		nft add rule inet "$TABLE" prerouting iifname "$dev" udp dport 53 counter redirect to ":$2" comment "atomdns-lan-dns" || {
+			nft delete table inet "$TABLE" 2>/dev/null
+			return 1
+		}
+		nft add rule inet "$TABLE" prerouting iifname "$dev" tcp dport 53 counter redirect to ":$2" comment "atomdns-lan-dns" || {
+			nft delete table inet "$TABLE" 2>/dev/null
+			return 1
+		}
+	done
+}
+
+apply_nft() {
+	batch=$(nft_batch_rules "$1" "$2") || return 1
+	if printf '%s\n' "$batch" | nft -f -; then
+		return 0
+	fi
+	echo "nft 批量加载失败，回退逐条规则写法" >&2
+	apply_nft_legacy "$1" "$2"
+}
+
+# 当前表里每个 LAN 接口的 udp/tcp 两条 redirect 规则是否都指向目标端口。
+iface_rules_ok() {
+	[ -n "$1" ] || return 1
+	tbl=$(nft list table inet "$TABLE" 2>/dev/null) || return 1
+	for dev in $1; do
+		n=$(printf '%s\n' "$tbl" | grep -F "iifname \"$dev\"" | grep -cF "redirect to :$2")
+		[ "$n" -ge 2 ] || return 1
+	done
+	return 0
 }
 
 # 接管不了的时候，至少要保证 DNS 还能走原路。
@@ -163,24 +265,30 @@ apply() {
 		sleep 1
 	done
 	pidof atomdns >/dev/null 2>&1 || { echo "atomdns 未运行，忽略接管" >&2; give_up; return 1; }
-	p=$(port)
-	[ -n "$p" ] || { echo "配置里找不到 listen 端口" >&2; give_up; return 1; }
+	p=$(port) || { echo "配置里找不到合法的 listen 端口" >&2; give_up; return 1; }
 	wait_listen "$p" || { echo "AtomDNS 端口 $p 未监听，忽略接管" >&2; give_up; return 1; }
+	iface=$(lan_if)
 	m=$(mode)
 	target=53
 	[ "$m" = direct ] && target=$p
-	apply_nft "$(lan_if)" "$target" || { echo "nft 规则创建失败" >&2; give_up; return 1; }
-	apply_dnsmasq "$p"
+	apply_nft "$iface" "$target" || { echo "nft 规则创建失败" >&2; give_up; return 1; }
+	if ! apply_dnsmasq "$p"; then
+		echo "dnsmasq 上游切换失败，回滚接管" >&2
+		nft delete table inet "$TABLE" 2>/dev/null
+		give_up
+		return 1
+	fi
 	: > "$WANT"
+	rm -f "$LEGACY_WANT"
 	if [ "$m" = direct ]; then
-		echo "已接管 DNS（直连模式）：LAN($(lan_if)) :53 -> AtomDNS 127.0.0.1:$p"
+		echo "已接管 DNS（直连模式）：LAN($iface) :53 -> AtomDNS 127.0.0.1:$p"
 	else
-		echo "已接管 DNS（中继模式）：LAN($(lan_if)) :53 -> dnsmasq -> 127.0.0.1:$p"
+		echo "已接管 DNS（中继模式）：LAN($iface) :53 -> dnsmasq -> 127.0.0.1:$p"
 	fi
 }
 
 restore() {
-	rm -f "$WANT"
+	rm -f "$WANT" "$LEGACY_WANT" "$FAILS"
 	nft delete table inet "$TABLE" 2>/dev/null
 	restore_dnsmasq
 	echo "已恢复原 DNS 配置"
@@ -190,10 +298,12 @@ restore() {
 repair() {
 	[ -f "$WANT" ] || return 0
 	pidof atomdns >/dev/null 2>&1 || return 0
-	p=$(port)
-	[ -n "$p" ] || p=5335
+	p=$(port) || p=5335
 
-	if ! wait_listen "$p"; then
+	# 这里不做 wait_listen（最多阻塞 12 秒）：watch 每 30s 才跑一次，
+	# 阻塞会让 stop/apply 等锁、也把连续失败检测拖慢。单次探测即可，
+	# 进程刚重启的短暂空窗由"连续 3 次"容错覆盖。
+	if ! listening "$p"; then
 		# 进程在但端口不通（配置坏 / 端口被占）：连续 3 次就还原 dnsmasq 并撤掉接管
 		# 意图（删 WANT），否则 repair 会反复把上游指回一个没人监听的端口 —— 等价于
 		# 主动制造 DNS 黑洞。恢复后请在 LuCI 里重新点“立即接管”。
@@ -211,33 +321,29 @@ repair() {
 	fi
 	rm -f "$FAILS"
 
-	need_nft=0
+	iface=$(lan_if)
 	m=$(mode)
 	target=53
 	[ "$m" = direct ] && target=$p
-	# 用 comment 精确认领自己的规则，再看 redirect 目标是否已随模式变化而过期
-	nft list table inet "$TABLE" 2>/dev/null | grep 'comment "atomdns-lan-dns"' |
-		grep -q "redirect to :$target" || need_nft=1
+	need_nft=0
+	iface_rules_ok "$iface" "$target" || need_nft=1
 
 	need_dns=0
-	nr=$(uci -q get dhcp.@dnsmasq[0].noresolv)
-	[ "$nr" = "1" ] || need_dns=1
-	srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ')
-	case " $srv " in
-		*" 127.0.0.1#$p "*) ;;
-		*) need_dns=1 ;;
-	esac
+	dnsmasq_taken_over "$p" || need_dns=1
 
 	if [ "$need_nft" = 1 ]; then
-		if apply_nft "$(lan_if)" "$target"; then
+		if apply_nft "$iface" "$target"; then
 			echo "保活：nft 接管链已恢复（redirect :$target）"
 		else
 			echo "保活：nft 接管链恢复失败" >&2
 		fi
 	fi
 	if [ "$need_dns" = 1 ]; then
-		apply_dnsmasq "$p"
-		echo "保活：dnsmasq 上游已恢复为 127.0.0.1#$p"
+		if apply_dnsmasq "$p"; then
+			echo "保活：dnsmasq 上游已恢复为 127.0.0.1#$p"
+		else
+			echo "保活：dnsmasq 上游恢复失败" >&2
+		fi
 	fi
 }
 
@@ -256,9 +362,17 @@ status() {
 	t=0; nft list table inet "$TABLE" >/dev/null 2>&1 && t=1
 	s=false; [ -f "$STATE" ] && s=true
 	w=0
-	[ -f "$WANT" ] && pgrep -f "atomdns-dnsctl watch" >/dev/null 2>&1 && w=1
+	if [ -f "$WANT" ]; then
+		if command -v pgrep >/dev/null 2>&1; then
+			pgrep -f "atomdns-dnsctl watch" >/dev/null 2>&1 && w=1
+		else
+			ps w 2>/dev/null | grep -q "[a]tomdns-dnsctl watch" && w=1
+		fi
+	fi
+	p=$(port) || p=""
+	sa=$(sed -n 's/^saved_at=//p' "$STATE" 2>/dev/null | head -n1 | tr -d '"\\\n\r')
 	printf '{"running":%s,"takeover":%s,"watchdog":%s,"mode":"%s","port":"%s","state":%s,"saved_at":"%s"}\n' \
-		"$r" "$t" "$w" "$(mode)" "$(port)" "$s" "$(sed -n 's/^saved_at=//p' "$STATE" 2>/dev/null | head -n1)"
+		"$r" "$t" "$w" "$(mode)" "$p" "$s" "$sa"
 }
 
 set_client_mode() {
@@ -290,7 +404,11 @@ case "${1:-}" in
 	status) status ;;
 	recover)
 		# Boot guard: only when atomdns will not start by itself.
-		[ -x /etc/rc.d/S99atomdns ] && exit 0
+		# 用通配匹配 rc.d 链接，不写死 S99：init 脚本的 START 调整后自动跟随。
+		for link in /etc/rc.d/S[0-9][0-9]atomdns; do
+			[ -x "$link" ] && exit 0
+		done
+		rm -f "$WANT" "$LEGACY_WANT"
 		restore_dnsmasq
 		;;
 	*)

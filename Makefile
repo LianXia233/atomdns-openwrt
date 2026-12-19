@@ -27,7 +27,7 @@ PKG_NAME:=atomdns
 # （CI 必须传 PKG_VERSION，否则源包名、Build 目录与 apk 版本都会跟 tag 脱钩）。
 PKG_VERSION?=1.0.2
 # 只改打包脚本/LuCI/配置默认值时递增 PKG_RELEASE，不改 PKG_VERSION。
-PKG_RELEASE?=1
+PKG_RELEASE?=2
 
 PKG_LICENSE:=GPL-3.0-only
 # 源包里带 LICENSE（build-bundle.sh 注入），构建系统会校验该文件存在；
@@ -154,6 +154,8 @@ endef
 define Package/atomdns/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
+# 旧版的接管意图标记放在持久化的 /etc/atomdns 下（重启后可能残留）；现已改放 /tmp。
+rm -f /etc/atomdns/takeover.wanted
 /etc/init.d/atomdns-recover enable
 /etc/init.d/atomdns enable
 /etc/init.d/atomdns restart

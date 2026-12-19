@@ -303,7 +303,7 @@ cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz <sdk>/dl/
 cp dist/atomdns-openwrt-1.0.2-aarch64_cortex-a53.tar.gz.sha256 <sdk>/dl/SOURCE_SHA256SUMS
 
 cd <sdk> && make defconfig
-make PKG_VERSION=1.0.2 PKG_RELEASE=1 \
+make PKG_VERSION=1.0.2 PKG_RELEASE=2 \
   ATOMDNS_ARCH=aarch64_cortex-a53 \
   PKG_HASH=<build-bundle.sh 打印的 sha256> \
   package/atomdns/compile V=s
@@ -314,7 +314,7 @@ make PKG_VERSION=1.0.2 PKG_RELEASE=1 \
 校验（与 CI 的断言一致）：
 
 ```sh
-apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.2-r1
+apk info -vv <sdk>/bin/packages/*/atomdns-*.apk      # 版本应为 1.0.2-r2
 ```
 
 ### 版本与矩阵维护
